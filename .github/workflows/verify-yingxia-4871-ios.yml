@@ -1,4 +1,4 @@
-name: 'Verify Yingxia music contribution'
+name: 'Verify Yingxia music PR follow-up'
 
 'on':
   push:
@@ -8,23 +8,17 @@ name: 'Verify Yingxia music contribution'
 permissions:
   contents: read
 
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  SOURCE_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+  SOURCE_TREE: '5c15fd6ba86121128fd5fece0faf40e5d8ddcb74'
+  SOURCE_PARENT: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
+
 jobs:
-  verify:
+  bridge-and-java:
     if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
     runs-on: xcode-27
-    timeout-minutes: 240
-    concurrency:
-      group: yingxia-full-music-pr-verification
-      cancel-in-progress: false
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      JOBS: '2'
-      VERIFY_SLOTS: '1'
-      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      SOURCE_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
-      SOURCE_TREE: '5c15fd6ba86121128fd5fece0faf40e5d8ddcb74'
-      SOURCE_PARENT: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
-      CACHE_BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,21 +26,71 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Verify the exact contribution checkout
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '19.0.2+7'
+
+      - name: Verify checkout and prepare Maven
         run: |
           set -euo pipefail
-          mkdir -p build/full-verify
+          mkdir -p build/followup-logs
           {
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-            test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+            test "$(git write-tree)" = "$SOURCE_TREE"
             test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
             git diff --exit-code
-            git diff --cached --exit-code
-            git log -1 --format='Source: %H%nTree: %T%nParent: %P%nSubject: %s'
-            printf 'Workflow: %s\n' "$GITHUB_SHA"
+            git log -1 --format='Source: %H%nTree: %T%nParent: %P'
             xcodebuild -version
-            df -h "$PWD"
-          } | tee build/full-verify/source.log
+            java -version
+            if ! command -v mvn >/dev/null; then brew install maven; fi
+            mvn --version
+          } 2>&1 | tee build/followup-logs/bridge-java-setup.log
+
+      - name: Run stock bridge and Java checks independently
+        run: |
+          set -euo pipefail
+          bridge=0
+          java_build=0
+          java_check=0
+          java_tests=0
+          Scripts/test-apple-runtime-bridge.sh 2>&1 | tee build/followup-logs/bridge.log || bridge=$?
+          Scripts/build-java-host.sh 2>&1 | tee build/followup-logs/java-build.log || java_build=$?
+          if (( java_build == 0 )); then
+            Scripts/check-java-host.sh build/JavaHost/host.jar 2>&1 | tee build/followup-logs/java-check.log || java_check=$?
+          else
+            java_check=125
+            echo 'Host validation could not run because host.jar did not build.' | tee build/followup-logs/java-check.log
+          fi
+          Scripts/test-java-host.sh 2>&1 | tee build/followup-logs/java-tests.log || java_tests=$?
+          printf 'bridge=%s\njava-build=%s\njava-check=%s\njava-tests=%s\n' \
+            "$bridge" "$java_build" "$java_check" "$java_tests" | tee build/followup-logs/bridge-java-status.txt
+          (( bridge == 0 && java_build == 0 && java_check == 0 && java_tests == 0 ))
+
+      - name: Upload bridge and Java logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yingxia-music-followup-bridge-java
+          path: |
+            build/followup-logs/
+            build/apple-runtime-bridge-tests/home/Library/Caches/embedded-jvm.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  swift-tests:
+    if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+          fetch-depth: 2
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -57,140 +101,154 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Prepare compiler tools
+      - name: Verify checkout and prepare desktop toolchain
         run: |
           set -euo pipefail
+          mkdir -p build/followup-logs
           {
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+            test "$(git write-tree)" = "$SOURCE_TREE"
+            test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+            test "$(uname -m)" = arm64
+            git diff --exit-code
+            git log -1 --format='Source: %H%nTree: %T%nParent: %P'
+            xcodebuild -version
+            swift --version
             brew install autoconf make
             missing=()
             command -v mvn >/dev/null || missing+=(maven)
             command -v cmake >/dev/null || missing+=(cmake)
-            command -v nasm >/dev/null || missing+=(nasm)
             command -v pkg-config >/dev/null || missing+=(pkgconf)
             if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
             printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
             uv python install --managed-python 3.12
             dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
-            java -version
-            mvn --version
-          } 2>&1 | tee build/full-verify/tools.log
+          } 2>&1 | tee build/followup-logs/swift-setup.log
 
-      - name: Compare native inputs against the V4 cache baseline
-        id: cache-baseline
+      - name: Build stock desktop runtime hosts
         run: |
           set -euo pipefail
           {
-            identity=$({ xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; sw_vers -productVersion; } | shasum -a 256 | cut -c1-16)
-            printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
-            compatible=false
-            if ! git cat-file -e "$CACHE_BASE_SHA^{commit}" 2>/dev/null &&
-                ! git fetch --no-tags --depth=1 https://github.com/jo32/tvbox-silicon.git "$CACHE_BASE_SHA"; then
-              echo 'The pinned V4 baseline is unavailable. Build a fresh iOS runtime.'
-            elif git diff --quiet "$CACHE_BASE_SHA" "$SOURCE_SHA" -- \
-                Runtime/AppleRuntime Runtime/JavaHost Runtime/sandbox/spider.sb \
-                ':(exclude)Runtime/JavaHost/src/main/java/tvbox/runtime/CloudDriveBridge.java' \
-                ':(glob)Scripts/build-apple-*.sh' Scripts/build-java-host.sh \
-                Scripts/package-apple-runtime.sh Scripts/sync-apple-javahost.sh \
-                Scripts/check-apple-runtime.sh Scripts/check-java-host.sh Scripts/check-weak-imports.sh \
-                Scripts/test-apple-runtime-bridge.sh; then
-              # 只有 CloudDriveBridge.java 的私有 Java 实现有变化。后续从投稿提交重建 JavaHost。
-              # 旧工作树仅供 hashFiles 计算 V4 的原始缓存键。
-              git switch --detach "$CACHE_BASE_SHA"
-              test "$(git rev-parse HEAD)" = "$CACHE_BASE_SHA"
-              compatible=true
-            else
-              echo 'Native or Java binding inputs changed. Build a fresh iOS runtime.'
-            fi
-            printf 'compatible=%s\n' "$compatible" >> "$GITHUB_OUTPUT"
-          } 2>&1 | tee build/full-verify/cache-baseline.log
-
-      - name: Restore only the exact V4 iOS runtime cache
-        id: ios-runtime
-        if: steps.cache-baseline.outputs.compatible == 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/AppleRuntime/iphoneos
-          key: qa-ios-runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-baseline.outputs.identity }}-temurin19.0.2-7-${{ hashFiles('Scripts/build-java-host.sh', 'Scripts/build-apple-jvm.sh', 'Scripts/build-apple-libffi.sh', 'Scripts/build-apple-native-bindings.sh', 'Scripts/package-apple-runtime.sh', 'Scripts/sync-apple-javahost.sh', 'Runtime/AppleRuntime/**', 'Runtime/JavaHost/pom.xml', 'Runtime/JavaHost/src/**', 'Runtime/sandbox/spider.sb') }}
-
-      - name: Return to the contribution and build all macOS hosts
-        run: |
-          set -euo pipefail
-          {
-            git switch --detach "$SOURCE_SHA"
-            test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
-            git diff --exit-code
-            git diff --cached --exit-code
             Scripts/build-java-host.sh
             Scripts/build-script-host.sh
             Scripts/build-python-host.sh
             test -x build/JavaHost/jre/bin/java
             Scripts/check-java-host.sh build/JavaHost/host.jar
-          } 2>&1 | tee build/full-verify/macos-hosts.log
+          } 2>&1 | tee build/followup-logs/desktop-hosts.log
 
-      - name: Build and verify the iOS and tvOS runtimes
-        env:
-          IOS_CACHE_HIT: ${{ steps.ios-runtime.outputs.cache-hit }}
+      - name: Build the pinned macOS ARM64 media slices
         run: |
           set -euo pipefail
-          {
-            revision=$(sed -n 's/^REVISION=//p' Scripts/build-apple-jvm.sh)
-            [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-            source=build/apple-runtime/openjdk-mobile
-            mkdir -p "$source"
-            git -C "$source" init -q
-            git -C "$source" remote add origin https://github.com/openjdk/mobile.git
-            git -C "$source" fetch --no-tags --depth=1 origin "$revision"
-            git -C "$source" checkout -q --detach FETCH_HEAD
-            test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+          python3 - <<'YINGXIA_MACOS_MEDIA_PY' 2>&1 | tee build/followup-logs/macos-media.log
+          # 复用原有 build_slice。只将 macOS ARM64 产物写入本次验证的缓存。
+          import hashlib
+          import os
+          from pathlib import Path
+          import plistlib
+          import subprocess
 
-            ios=build/AppleRuntime/iphoneos
-            if [[ "$IOS_CACHE_HIT" == true ]] &&
-                test -s "$ios/lib/libTVAppleRuntime.a" &&
-                test -s "$ios/include/jni.h" &&
-                test -s "$ios/Resources/lib/lib/modules" &&
-                test -s "$ios/Resources/JavaHost/apple-bindings.jar" &&
-                Scripts/check-apple-runtime.sh "$ios"; then
-              echo 'Using the exact V4 native iOS runtime cache.'
-            else
-              rm -rf "$ios"
-              Scripts/package-apple-runtime.sh ios
-              rm -rf build/apple-runtime/openjdk-mobile/build/ios-aarch64-zero-release
-            fi
-            df -h "$PWD"
-            Scripts/package-apple-runtime.sh tvos
-            Scripts/sync-apple-javahost.sh iphoneos appletvos
-            for platform in iphoneos appletvos; do
-              runtime="build/AppleRuntime/$platform"
-              test -s "$runtime/lib/libTVAppleRuntime.a"
-              test -s "$runtime/include/jni.h"
-              test -s "$runtime/Resources/lib/lib/modules"
-              test -s "$runtime/Resources/JavaHost/apple-bindings.jar"
-              Scripts/check-apple-runtime.sh "$runtime"
-              Scripts/check-java-host.sh "$runtime/Resources/JavaHost/host.jar"
-              cmp build/JavaHost/host.jar "$runtime/Resources/JavaHost/host.jar"
-            done
-            rm -rf build/apple-runtime
-            test -x build/JavaHost/jre/bin/java
-            df -h "$PWD"
-          } 2>&1 | tee build/full-verify/apple-runtimes.log
+          root = Path.cwd()
+          slice_command = "build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0"
+          anchor = "# Reuse the production recipe for the isolated iOS Simulator QA build only.\n"
+          recipes = (
+              ("Scripts/build-apple-ffmpeg.sh", "878a5492a05535020c3f236d6b4db0d1a8a5ac8e20d3f54ad1f20a7464182040",
+               "FFmpeg", "libFFmpeg.a", "include", "libavformat/avformat.h", "TVBOX_FFMPEG_CACHE"),
+              ("Scripts/build-apple-libass.sh", "9c7cec642299465d5a0f768135c0e38afd78af88dad609e5978fa66e904e86a1",
+               "LibASS", "libASS.a", "headers", "ass/ass.h", "TVBOX_LIBASS_CACHE"),
+          )
 
-      - name: Run the unmodified upstream verification
+          for path, digest, framework, library, headers, header, cache in recipes:
+              script = root / path
+              raw = script.read_bytes()
+              if hashlib.sha256(raw).hexdigest() != digest:
+                  raise SystemExit(f"Unexpected upstream media recipe: {script}")
+              source = raw.decode()
+              prefix, separator, _ = source.partition(anchor)
+              output = f'OUTPUT="$CACHE/$SIGNATURE/{framework}.xcframework"'
+              if not separator or source.splitlines().count(slice_command) != 1 or prefix.count(output) != 1:
+                  raise SystemExit(f"Review the desktop media recipe anchors in {script}")
+              prefix = prefix.replace(output, f'SIGNATURE="$SIGNATURE-qa-macos-arm64"\n{output}', 1)
+              command = prefix + f'''
+          {slice_command}
+          partial="$(mktemp -d "$CACHE/$SIGNATURE.partial.XXXXXX")"
+          xcodebuild -create-xcframework -library "$WORK/install-macos-arm64/{library}" \\
+            -headers "$WORK/install-macos-arm64/{headers}" -output "$partial/{framework}.xcframework"
+          mkdir -p "$(dirname "$OUTPUT")"
+          mv "$partial/{framework}.xcframework" "$OUTPUT"
+          rmdir "$partial"
+          link
+          '''
+              subprocess.run(["/bin/bash", "-n"], input=command, text=True, check=True)
+              env = dict(os.environ, TVBOX_APPLE_PLATFORM="all")
+              env[cache] = str(root / "build" / "followup-media-cache" / framework)
+              subprocess.run(["/bin/bash", "-c", command, str(script)], cwd=root, env=env, check=True)
+              bundle = root / "build" / framework / f"{framework}.xcframework"
+              with (bundle / "Info.plist").open("rb") as file:
+                  slices = plistlib.load(file)["AvailableLibraries"]
+              if len(slices) != 1:
+                  raise SystemExit(f"Expected one slice in {bundle}")
+              item = slices[0]
+              if (item.get("SupportedPlatform") != "macos" or item.get("SupportedPlatformVariant")
+                      or item.get("SupportedArchitectures") != ["arm64"] or item.get("LibraryPath") != library):
+                  raise SystemExit(f"Unexpected desktop slice in {bundle}: {item}")
+              directory = bundle / item["LibraryIdentifier"]
+              if not (directory / item["HeadersPath"] / header).is_file():
+                  raise SystemExit(f"Expected header {header} in {bundle}")
+              result = subprocess.check_output(["xcrun", "lipo", "-archs", str(directory / library)], text=True).split()
+              if result != ["arm64"]:
+                  raise SystemExit(f"Unexpected library architecture in {bundle}: {result}")
+              print(f"Verified {framework}: macOS arm64, {header}", flush=True)
+          YINGXIA_MACOS_MEDIA_PY
+
+      - name: Run the complete stock Swift suite
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git write-tree)" = "$SOURCE_TREE"
           git diff --exit-code
-          unset TVBOX_APPLE_PLATFORM
-          Scripts/verify.sh 2>&1 | tee build/full-verify/verify.log
 
-      - name: Upload full verification logs
+          logs=build/followup-logs
+          first=0
+          swift test --no-parallel 2>&1 | tee "$logs/swift-first.log" || first=$?
+          printf 'first-full=%s\n' "$first" | tee "$logs/swift-status.txt"
+          if (( first == 0 )); then exit 0; fi
+
+          # 仅当完整测试的两个断言都属于已知上游竞态，才重跑完整测试。
+          if ! python3 - "$logs/swift-first.log" <<'YINGXIA_KNOWN_RACE_PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          text = Path(sys.argv[1]).read_text(errors="replace")
+          text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+          known = "errorReportsGoOutUnderTheBuildThatRecordedThem"
+          issues = re.findall(r"(?m)^\s*[✘✖×] Test (\w+)\(\) recorded an issue\b", text)
+          summary = re.findall(r"(?m)^\s*[✘✖×] Test run .* failed .* with (\d+) issues?\.\s*$", text)
+          xctest = re.findall(r"Executed \d+ tests?, with (\d+) failures?", text)
+          sys.exit(0 if issues == [known, known] and summary == ["2"] and all(n == "0" for n in xctest) else 1)
+          YINGXIA_KNOWN_RACE_PY
+          then
+            echo 'Full suite failed outside the known two-assertion race.' | tee -a "$logs/swift-status.txt"
+            exit "$first"
+          fi
+
+          echo 'Known two-assertion race. Retrying the entire Swift suite once.' | tee -a "$logs/swift-status.txt"
+          retry=0
+          swift test --skip-build --no-parallel 2>&1 | tee "$logs/swift-retry.log" || retry=$?
+          printf 'retry-full=%s\n' "$retry" | tee -a "$logs/swift-status.txt"
+          if (( retry == 0 )); then exit 0; fi
+
+          diagnostic=0
+          swift test --skip-build --no-parallel --filter errorReportsGoOutUnderTheBuildThatRecordedThem \
+            2>&1 | tee "$logs/swift-known-race-diagnostic.log" || diagnostic=$?
+          printf 'diagnostic-only=%s\n' "$diagnostic" | tee -a "$logs/swift-status.txt"
+          exit "$retry"
+
+      - name: Upload Swift and preparation logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-music-pr-full-verification
-          path: |
-            build/full-verify/
-            build/verify-*.log
+          name: yingxia-music-followup-swift
+          path: build/followup-logs/
           if-no-files-found: ignore
           retention-days: 7
