@@ -1,0 +1,282 @@
+name: 'Build Yingxia iPhone QA #4871'
+
+'on':
+  push:
+    branches: ['qa/yingxia-4871']
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      JOBS: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      QA_APP_ID: com.jo32.yingxia.ios.qa4871
+      QA_DISPLAY_NAME: Yingxia QA 4871
+      BASE_SHA: 'e9f767d566225cb70f2d9a4270a1a413d1a66441'
+      PATCH_SHA256: 'eeb887d9077129ba2656767480a341f8f3a36d2820e3045a6b94e3aac5442a54'
+      PATCHED_TREE_SHA: '1d14bb2293f88961761e0ad317d278a1f724fef9'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify and apply the contribution patch
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/verify-yingxia-4871-ios.yml
+          test "$(git diff --name-only HEAD^ HEAD)" = "$workflow"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git switch --detach "$BASE_SHA"
+          patch="$RUNNER_TEMP/yingxia-4871.patch"
+          cat > "$patch" <<'YINGXIA_QA_PATCH_EOF'
+          diff --git a/App/MusicNowPlayingScreen.swift b/App/MusicNowPlayingScreen.swift
+          index 4b23452..6c48228 100644
+          --- a/App/MusicNowPlayingScreen.swift
+          +++ b/App/MusicNowPlayingScreen.swift
+          @@ -1,3 +1,7 @@
+          +// [INPUT]: MusicPlaybackSession 提供当前播放状态与循环操作。
+          +// [OUTPUT]: 向 iOS 提供音乐全屏播放器与播放控制。
+          +// [POS]: 播放器呈现播放状态，将播放操作交给会话。
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           #if os(iOS)
+           import AVKit
+           import MediaPlayer
+          @@ -361,11 +365,10 @@ struct MusicNowPlayingScreen: View {
+                       .lineLimit(1)
+                       SleepTimerBadge(item: music.sleepItem)
+                       Spacer(minLength: 0)
+          -            if music.activeRepeat != .off { MusicRepeatBadge(music: music) }
+          +            if music.offersRepeat { MusicRepeatButton(music: music) }
+                   }
+                   .animation(.smooth, value: SleepTimer.shared.isOn)
+          -        .animation(.smooth, value: music.activeRepeat)
+          -        .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+          +        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                   .padding(.top, 2)
+               }
+           
+          @@ -431,42 +434,63 @@ struct MusicNowPlayingScreen: View {
+               }
+           }
+           
+          -/// Repeat Off, All or One: a submenu in Now Playing's menu, or the options themselves (`inline`) in the badge's (#3907).
+          -struct MusicRepeatPicker: View {
+          +/// 更多菜单可直接选择任一循环模式。
+          +private struct MusicRepeatPicker: View {
+               let music: MusicPlaybackSession
+          -    var inline = false
+           
+               var body: some View {
+          -        let picker = Picker(selection: Binding(get: { music.repeatMode }, set: { music.setRepeat($0) })) {
+          +        Picker(selection: Binding(get: { music.repeatMode }, set: { music.setRepeat($0) })) {
+                       ForEach(MusicRepeatMode.allCases, id: \.self) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                   } label: {
+                       Label(L10n.text("Repeat"), systemImage: music.repeatMode.symbol)
+                   }
+          -        if inline { picker.pickerStyle(.inline) } else { picker.pickerStyle(.menu) }
+          +        .pickerStyle(.menu)
+               }
+           }
+           
+          -/// Repeat All or One, shown under the scrubber while it is on, so a song set to repeat says so on the page (#3907).
+          -/// Tapping it offers the three modes.
+          -struct MusicRepeatBadge: View {
+          +/// 进度条下方始终显示循环模式，点击切换到下一种。
+          +private struct MusicRepeatButton: View {
+               let music: MusicPlaybackSession
+          +    @ScaledMetric(relativeTo: .caption) private var arrowScale: CGFloat = 1
+           
+               var body: some View {
+          -        Menu {
+          -            MusicRepeatPicker(music: music, inline: true)
+          +        Button {
+          +            music.cycleRepeat()
+                   } label: {
+          -            Label(music.activeRepeat.label, systemImage: music.activeRepeat.symbol)
+          -                .font(.caption.weight(.semibold)).lineLimit(1)
+          -                .padding(.horizontal, 10).padding(.vertical, 4)
+          +            symbol
+          +                .frame(width: 44, height: 26)
+                           .background(.white.opacity(0.1), in: Capsule())
+          +                .frame(width: 44, height: 44)
+          +                .contentShape(.rect)
+                   }
+                   .buttonStyle(.plain)
+          -        // Off, All, One from the top wherever the menu opens, not turned upside down above the badge.
+          -        .menuOrder(.fixed)
+                   .accessibilityLabel(L10n.text("Repeat"))
+                   .accessibilityValue(music.activeRepeat.label)
+                   .accessibilityIdentifier("music.repeatBadge")
+          -        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+          +    }
+          +
+          +    @ViewBuilder private var symbol: some View {
+          +        if music.activeRepeat == .off {
+          +            Canvas { context, size in
+          +                let lineWidth = 1.3 * arrowScale
+          +                let start = lineWidth / 2
+          +                let tip = size.width - start
+          +                let head = 2.3 * arrowScale
+          +                var arrows = Path()
+          +                for centerY in [size.height / 4, size.height * 3 / 4] {
+          +                    arrows.move(to: CGPoint(x: start, y: centerY))
+          +                    arrows.addLine(to: CGPoint(x: tip, y: centerY))
+          +                    arrows.move(to: CGPoint(x: tip - head, y: centerY - head))
+          +                    arrows.addLine(to: CGPoint(x: tip, y: centerY))
+          +                    arrows.addLine(to: CGPoint(x: tip - head, y: centerY + head))
+          +                }
+          +                context.stroke(arrows, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+          +            }
+          +            .frame(width: 13.5 * arrowScale, height: 12 * arrowScale)
+          +        } else {
+          +            Image(systemName: music.activeRepeat.symbol)
+          +                .font(.caption.weight(.semibold))
+          +        }
+               }
+           }
+           
+          diff --git a/Docs/DEVELOPMENT.md b/Docs/DEVELOPMENT.md
+          index b7b56f1..38cce79 100644
+          --- a/Docs/DEVELOPMENT.md
+          +++ b/Docs/DEVELOPMENT.md
+          @@ -347,6 +347,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
+           - **Matching.** Results merge across catalogs by title, artists and duration. Version tags (live, instrumental, remix, cover, re-recorded, acoustic, demo, and other versions such as a Cantonese one) keep different recordings apart. A query that names one song, with or without its artist, plays it directly only when the original is unambiguous.
+           - **Quality is measured, not trusted.** `MusicProber` reads at most 256 KiB by Range, parses the header (FLAC STREAMINFO, MP3/ADTS, MP4) and asks the platform decoder when the header leaves something open. Extensions, Content-Type and providers' quality labels are never evidence: CDNs sent FLAC as `audio/x-ogg` or `audio/mpeg`, a request for high quality returned 48 kbps AAC, and an old VKeys endpoint returned 60-second previews. A stream clearly shorter than the recording (beyond max(3 s, 2%)) is a preview and is rejected; with either length unknown it stays unknown. "Lossless first" (the default) plays the first complete, playable lossless stream, else the best lossy one, marked; "Lossless only" fails with a clear message instead.
+           - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
+          +- **Repeat.** The standard iPhone and iPad player cycles modes from a 44 × 44 pt button below the scrubber. Two parallel right arrows indicate Repeat Off. The looping modes use the symbols from `MusicRepeatMode`. Audiobooks hide the button.
+           - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
+           
+           Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, `-qaMusicNearEnd <s>` (jumps to s seconds before each song's end, to reach Repeat and the next song quickly), and `-musicVolume 0` to keep test runs silent.
+          YINGXIA_QA_PATCH_EOF
+          printf '%s  %s\n' "$PATCH_SHA256" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          test "$(git write-tree)" = "$PATCHED_TREE_SHA"
+          printf 'Source base: %s\nPatch SHA-256: %s\nPatched source tree: %s\n' \
+            "$BASE_SHA" "$PATCH_SHA256" "$PATCHED_TREE_SHA"
+          xcodebuild -version
+          df -h "$PWD"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '19.0.2+7'
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Prepare compiler tools
+        run: |
+          set -euo pipefail
+          brew install autoconf make
+          printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          uv python install --managed-python 3.12
+          dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
+
+      - name: Prepare the iOS runtime and media libraries
+        run: |
+          set -euo pipefail
+          Scripts/build-java-host.sh
+          Scripts/package-apple-runtime.sh ios
+          test -f build/AppleRuntime/iphoneos/lib/libTVAppleRuntime.a
+          rm -rf build/apple-runtime build/JavaHost/jre
+          df -h "$PWD"
+          Scripts/build-apple-ffmpeg.sh
+          Scripts/build-apple-libass.sh
+          df -h "$PWD"
+
+      - name: Build the unsigned iOS device app
+        run: |
+          set -euo pipefail
+          test "$(git write-tree)" = "$PATCHED_TREE_SHA"
+          git diff --exit-code
+          xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS -configuration Debug \
+            -destination 'generic/platform=iOS' -derivedDataPath build/QA-ios -jobs 2 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= ICLOUD_ENTITLEMENTS= \
+            YINGXIA_APP_ID="$QA_APP_ID" 2>&1 | tee build/qa-ios-build.log
+
+      - name: Package the separate unsigned QA app
+        run: |
+          set -euo pipefail
+          app=build/QA-ios/Build/Products/Debug-iphoneos/TVBox-iOS.app
+          plist="$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "$QA_APP_ID"
+          widget_plist="$app/PlugIns/YingxiaWidgets.appex/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$widget_plist")" = "$QA_APP_ID.widgets"
+          test ! -e "$app/embedded.mobileprovision"
+          version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          build=$(plutil -extract CFBundleVersion raw "$plist")
+          executable=$(plutil -extract CFBundleExecutable raw "$plist")
+          test -x "$app/$executable"
+          xcrun vtool -show-build "$app/$executable" | grep -E 'platform[[:space:]]+IOS$'
+          Scripts/check-weak-imports.sh "$app/$executable"
+
+          stage="$RUNNER_TEMP/yingxia-qa"
+          staging_app="$stage/Payload/TVBox-iOS.app"
+          mkdir -p "$stage/Payload" build/qa-ipa
+          ditto "$app" "$staging_app"
+          # 试用版只测音乐。移除小组件和正式版的链接、文件关联。
+          rm -rf "$staging_app/PlugIns"
+          python3 - "$staging_app/Info.plist" "$QA_DISPLAY_NAME" <<'QA_PLIST_PY'
+          import pathlib
+          import plistlib
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          contents = plistlib.loads(path.read_bytes())
+          for key in ('CFBundleURLTypes', 'CFBundleDocumentTypes', 'UTImportedTypeDeclarations', 'YingxiaAppGroup'):
+              contents.pop(key, None)
+          contents['CFBundleDisplayName'] = sys.argv[2]
+          contents['CFBundleName'] = sys.argv[2]
+          path.write_bytes(plistlib.dumps(contents, fmt=plistlib.FMT_BINARY))
+          QA_PLIST_PY
+          for strings in "$staging_app"/*.lproj/InfoPlist.strings; do
+            test -f "$strings" || continue
+            plutil -convert binary1 "$strings"
+            plutil -replace CFBundleDisplayName -string "$QA_DISPLAY_NAME" "$strings"
+            plutil -replace CFBundleName -string "$QA_DISPLAY_NAME" "$strings"
+            test "$(plutil -extract CFBundleDisplayName raw "$strings")" = "$QA_DISPLAY_NAME"
+            test "$(plutil -extract CFBundleName raw "$strings")" = "$QA_DISPLAY_NAME"
+          done
+          test "$(plutil -extract CFBundleIdentifier raw "$staging_app/Info.plist")" = "$QA_APP_ID"
+          cmp "$app/$executable" "$staging_app/$executable"
+          ipa=build/qa-ipa/Yingxia-4871-iPhone-unsigned.ipa
+          ditto -c -k --keepParent "$stage/Payload" "$ipa"
+          unzip -tq "$ipa"
+          unzip -p "$ipa" "Payload/TVBox-iOS.app/$executable" | cmp "$app/$executable" -
+          unzip -p "$ipa" Payload/TVBox-iOS.app/Info.plist | cmp "$staging_app/Info.plist" -
+          {
+            printf 'Source base: %s\nPatch SHA-256: %s\nPatched source tree: %s\n' "$BASE_SHA" "$PATCH_SHA256" "$PATCHED_TREE_SHA"
+            printf 'Workflow commit: %s\nRun: %s/%s/actions/runs/%s\n' \
+              "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf 'App: %s, %s, version %s (%s)\n' "$QA_DISPLAY_NAME" "$QA_APP_ID" "$version" "$build"
+            xcodebuild -version
+            shasum -a 256 "$app/$executable" "$ipa"
+            printf '%s\n' 'Unsigned Debug iOS device build. Widget, production URL handlers and mobile Python are omitted.'
+            printf '%s\n' 'This run builds the iOS app only. Full verification and physical-device interaction are separate.'
+          } > build/qa-ipa/verification.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yingxia-4871-unsigned-ios
+          path: build/qa-ipa/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: yingxia-4871-ios-build-log
+          path: build/qa-ios-build.log
+          if-no-files-found: ignore
+          retention-days: 7
