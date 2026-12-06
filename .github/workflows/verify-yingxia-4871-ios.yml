@@ -22,9 +22,9 @@ jobs:
       QA_APP_ID: com.jo32.yingxia.ios.qa4871
       QA_DISPLAY_NAME: Yingxia QA 4871
       FORK_QA_BASE: e9f767d566225cb70f2d9a4270a1a413d1a66441
-      BASE_SHA: 'a12ada01535ad15515cecbe458c17c7fa569b506'
-      PATCH_SHA256: '79053e4e9b5ead68dec51925e3c81824f05a35e0796e2c8c6d9b3678086ceb31'
-      PATCHED_TREE_SHA: '16e8b6293d0a5b29b267b48be937af08c66b6cf5'
+      BASE_SHA: 'f132ac6f1936693085fe0d0fa2e41e50db3386ab'
+      PATCH_SHA256: 'b37f2d01888e1fcfaeb9eee04d5166e5617e0b865d8b553b77a41d16298695a6'
+      PATCHED_TREE_SHA: '1247cf400d6676fd85ac6cea290701b6f8ed863f'
       MEDIA_BUILDER_SHA256: 'b34f48cd811bbf0fb974ea25191351de27da42f3b599bfd1566e9fe99e4677d8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,7 +46,7 @@ jobs:
           patch="$RUNNER_TEMP/yingxia-4871.patch"
           cat > "$patch" <<'YINGXIA_QA_PATCH_EOF'
           diff --git a/App/MusicNowPlayingScreen.swift b/App/MusicNowPlayingScreen.swift
-          index 063b75e..9a00142 100644
+          index 063b75e..c2e44c9 100644
           --- a/App/MusicNowPlayingScreen.swift
           +++ b/App/MusicNowPlayingScreen.swift
           @@ -1,3 +1,7 @@
@@ -101,7 +101,7 @@ jobs:
                    .padding(.top, 2)
                }
            
-          @@ -446,37 +454,56 @@ struct MusicRepeatPicker: View {
+          @@ -446,37 +454,57 @@ struct MusicRepeatPicker: View {
                }
            }
            
@@ -110,10 +110,10 @@ jobs:
           -struct MusicRepeatBadge: View {
           +/// 点击后按不重复、列表循环、单曲循环的顺序切换。
           +private struct MusicRepeatButton: View {
+          +    private static let iconSize: CGFloat = 15
                let music: MusicPlaybackSession
           -    /// Hide the badge's text, leaving its icon, to keep Now Playing clean (#4684).
           -    @AppStorage("musicRepeatBadgeIconOnly") private var iconOnly = false
-          +    @ScaledMetric(relativeTo: .caption) private var arrowScale: CGFloat = 1
            
                var body: some View {
           -        Menu {
@@ -148,8 +148,9 @@ jobs:
           +
           +    @ViewBuilder private var symbol: some View {
           +        if music.activeRepeat == .off {
+          +            let arrowScale = Self.iconSize / 12
           +            Canvas { context, size in
-          +                let lineWidth = 1.3 * arrowScale
+          +                let lineWidth = 1.34 * arrowScale
           +                let start = lineWidth / 2
           +                let tip = size.width
           +                let headBase = tip - 4 * arrowScale
@@ -173,23 +174,23 @@ jobs:
           +                context.stroke(shafts, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
           +                context.fill(heads, with: .foreground)
           +            }
-          +            .frame(width: 13.5 * arrowScale, height: 12 * arrowScale)
+          +            .frame(width: 13 * arrowScale, height: 12 * arrowScale)
           +        } else {
           +            Image(systemName: music.activeRepeat.symbol)
-          +                .font(.caption.weight(.semibold))
+          +                .font(.system(size: Self.iconSize, weight: .semibold))
           +        }
                }
            }
            
           diff --git a/Docs/DEVELOPMENT.md b/Docs/DEVELOPMENT.md
-          index b7b56f1..a3b5ae4 100644
+          index b7b56f1..842d254 100644
           --- a/Docs/DEVELOPMENT.md
           +++ b/Docs/DEVELOPMENT.md
           @@ -347,6 +347,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
            - **Matching.** Results merge across catalogs by title, artists and duration. Version tags (live, instrumental, remix, cover, re-recorded, acoustic, demo, and other versions such as a Cantonese one) keep different recordings apart. A query that names one song, with or without its artist, plays it directly only when the original is unambiguous.
            - **Quality is measured, not trusted.** `MusicProber` reads at most 256 KiB by Range, parses the header (FLAC STREAMINFO, MP3/ADTS, MP4) and asks the platform decoder when the header leaves something open. Extensions, Content-Type and providers' quality labels are never evidence: CDNs sent FLAC as `audio/x-ogg` or `audio/mpeg`, a request for high quality returned 48 kbps AAC, and an old VKeys endpoint returned 60-second previews. A stream clearly shorter than the recording (beyond max(3 s, 2%)) is a preview and is rejected; with either length unknown it stays unknown. "Lossless first" (the default) plays the first complete, playable lossless stream, else the best lossy one, marked; "Lossless only" fails with a clear message instead.
            - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
-          +- **Playback modes.** The standard iPhone and iPad player shows a Repeat icon below the scrubber, aligned with the trailing edge of the remaining time. It cycles between Off, All and One, with a 44 × 44 pt touch target. Two parallel right arrows with rounded heads mark Repeat Off. Opening Up Next fades out the icon. The queue header offers Shuffle and Repeat through the same music session. VoiceOver announces the repeat mode. The More menu offers direct repeat selection.
+          +- **Playback modes.** The standard iPhone and iPad player shows a Repeat icon below the scrubber, aligned with the trailing edge of the remaining time. It cycles between Off, All and One, with a 44 × 44 pt touch target. The icon uses the same 15 pt semibold design as the queue controls. Two parallel right arrows with rounded heads mark Repeat Off. Opening Up Next fades out the icon. The queue header offers Shuffle and Repeat through the same music session. VoiceOver announces the repeat mode. The More menu offers direct repeat selection.
            - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
            
            Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, `-qaMusicNearEnd <s>` (jumps to s seconds before each song's end, to reach Repeat and the next song quickly), and `-musicVolume 0` to keep test runs silent.
