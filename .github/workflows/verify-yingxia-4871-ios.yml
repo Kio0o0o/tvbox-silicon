@@ -18,99 +18,284 @@ jobs:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       QA_APP_ID: com.jo32.yingxia.ios.qa4871
       QA_DISPLAY_NAME: Yingxia QA 4871
-      BASE_SHA: 'e9f767d566225cb70f2d9a4270a1a413d1a66441'
-      PATCH_SHA256: 'eeb887d9077129ba2656767480a341f8f3a36d2820e3045a6b94e3aac5442a54'
-      PATCHED_TREE_SHA: '1d14bb2293f88961761e0ad317d278a1f724fef9'
+      FORK_QA_BASE: e9f767d566225cb70f2d9a4270a1a413d1a66441
+      BASE_SHA: 'caaa740da63f0b5a9708648470cfd1bb6e03b6ba'
+      PATCH_SHA256: '0e74a4cfd65b58bd96b2e00862393f982d83dc4d57d23edf116c0e2235873277'
+      PATCHED_TREE_SHA: '9dea4b064289efb2774854890916b7c8b914921f'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 10
           persist-credentials: false
 
       - name: Verify and apply the contribution patch
         run: |
           set -euo pipefail
           workflow=.github/workflows/verify-yingxia-4871-ios.yml
-          test "$(git diff --name-only HEAD^ HEAD)" = "$workflow"
-          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git merge-base --is-ancestor "$FORK_QA_BASE" HEAD
+          test "$(git diff --name-only "$FORK_QA_BASE" HEAD)" = "$workflow"
+          if ! git cat-file -e "$BASE_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 https://github.com/jo32/tvbox-silicon.git "$BASE_SHA"
+            test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
+          fi
           git switch --detach "$BASE_SHA"
           patch="$RUNNER_TEMP/yingxia-4871.patch"
           cat > "$patch" <<'YINGXIA_QA_PATCH_EOF'
+          diff --git a/App/MusicNowPlayingPanels.swift b/App/MusicNowPlayingPanels.swift
+          index 2eb9287..a1a59e8 100644
+          --- a/App/MusicNowPlayingPanels.swift
+          +++ b/App/MusicNowPlayingPanels.swift
+          @@ -1,3 +1,7 @@
+          +// [INPUT]: Store 提供音乐会话、歌词与待播队列。
+          +// [OUTPUT]: 提供音乐播放器的歌词和待播清单面板。
+          +// [POS]: iOS 标准播放器与待播清单共用模式按钮。
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           #if !os(tvOS)
+           import SwiftUI
+           import TVCore
+          @@ -73,6 +77,9 @@ struct MusicNowPlayingLyrics: View {
+           /// The songs after this one in what is playing; tapping one plays it.
+           struct MusicUpNext: View {
+               @Environment(Store.self) private var store
+          +    #if os(iOS)
+          +    var standardPlayerRepeatIconOnly: Bool? = nil
+          +    #endif
+           
+               var body: some View {
+                   let music = store.music
+          @@ -89,21 +96,31 @@ struct MusicUpNext: View {
+                   }
+               }
+           
+          -    /// "Up Next" with its count and Shuffle and Repeat beside it, as in Music (#1281). Repeat One applies even to a single song;
+          -    /// an audiobook's chapters don't repeat (#3907).
+          +    /// 清单标题显示待播数量，右侧放随机与循环按钮。
+               private func header(_ music: MusicPlaybackSession, upcoming: Int) -> some View {
+          -    HStack(spacing: 10) {
+          -        Text(L10n.text("Up Next")).font(.headline)
+          -        // How many songs are still to come, so a long queue reads at a glance (#1898).
+          -        if upcoming > 0 { Text("\(upcoming)").font(.headline).monospacedDigit().foregroundStyle(.secondary) }
+          -        Spacer()
+          +        HStack(spacing: 10) {
+          +            Text(L10n.text("Up Next")).font(.headline)
+          +            if upcoming > 0 { Text("\(upcoming)").font(.headline).monospacedDigit().foregroundStyle(.secondary) }
+          +            Spacer()
+          +            #if os(iOS)
+          +            if let standardPlayerRepeatIconOnly {
+          +                MusicPlaybackModeControls(music: music, repeatIconOnly: standardPlayerRepeatIconOnly)
+          +            } else {
+          +                queueModeControls(music)
+          +            }
+          +            #else
+          +            queueModeControls(music)
+          +            #endif
+          +        }
+          +        .padding(.top, 12).padding(.bottom, 6)
+          +    }
+          +
+          +    @ViewBuilder private func queueModeControls(_ music: MusicPlaybackSession) -> some View {
+                   mode("shuffle", label: L10n.text("Shuffle"), on: music.shuffled) { music.toggleShuffle() }
+                       .disabled((music.queue?.tracks.count ?? 0) < 2)
+                   mode(music.activeRepeat.symbol, label: music.activeRepeat.label, on: music.activeRepeat != .off) { music.cycleRepeat() }
+                       .disabled(!music.offersRepeat)
+               }
+          -    .padding(.top, 12).padding(.bottom, 6)
+          -}
+           
+           private func mode(_ symbol: String, label: String, on: Bool, action: @escaping () -> Void) -> some View {
+               Button(action: action) {
           diff --git a/App/MusicNowPlayingScreen.swift b/App/MusicNowPlayingScreen.swift
-          index 4b23452..6c48228 100644
+          index 063b75e..bd4ec0a 100644
           --- a/App/MusicNowPlayingScreen.swift
           +++ b/App/MusicNowPlayingScreen.swift
           @@ -1,3 +1,7 @@
-          +// [INPUT]: MusicPlaybackSession 提供当前播放状态与循环操作。
-          +// [OUTPUT]: 向 iOS 提供音乐全屏播放器与播放控制。
-          +// [POS]: 播放器呈现播放状态，将播放操作交给会话。
+          +// [INPUT]: MusicPlaybackSession 提供播放状态、随机与循环操作。
+          +// [OUTPUT]: 提供 iOS 音乐全屏播放器和两处共用的模式按钮。
+          +// [POS]: 全屏播放器决定按钮位置，播放会话持有模式。
           +// [PROTOCOL]: Update this header on change, then check AGENTS.md
            #if os(iOS)
            import AVKit
            import MediaPlayer
-          @@ -361,11 +365,10 @@ struct MusicNowPlayingScreen: View {
+          @@ -13,7 +17,9 @@ struct MusicNowPlayingScreen: View {
+               enum Panel: Hashable { case lyrics, queue }
+               @Environment(Store.self) private var store
+               @Environment(\.verticalSizeClass) private var verticalSizeClass
+          +    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+               @State private var panel: Panel?
+          +    @AppStorage("musicRepeatBadgeIconOnly") private var repeatIconOnly = true
+               @StoredSetting(MusicPlayerSkin.key) private var skin = MusicPlayerSkin.standard
+               @State private var tint = Color(white: 0.24)
+               @State private var showsChannels = false
+          @@ -195,7 +201,7 @@ struct MusicNowPlayingScreen: View {
+                                           .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                                   }
+                               }
+          -            case .queue: MusicUpNext()
+          +            case .queue: MusicUpNext(standardPlayerRepeatIconOnly: repeatIconOnly)
+                       }
+                   }
+                   .frame(maxWidth: .infinity, maxHeight: .infinity)
+          @@ -327,7 +333,7 @@ struct MusicNowPlayingScreen: View {
+                       }
+                       if let track = music.track { MusicDownloadMenuItems(tracks: [track]) }
+                       // Repeat in the menu too, not only beside Up Next, where it went unfound (#3907).
+          -            if music.offersRepeat { MusicRepeatPicker(music: music) }
+          +            if music.offersRepeat { MusicRepeatMenu(music: music, iconOnly: $repeatIconOnly) }
+                       // The look of this screen; also in Music Settings.
+                       Picker(selection: $skin) {
+                           ForEach(MusicPlayerSkin.offered) { Text($0.name).tag($0) }
+          @@ -344,7 +350,7 @@ struct MusicNowPlayingScreen: View {
+                   .environment(\.openRoute, .underNowPlaying(store))
+               }
+           
+          -    /// The current playback status and sleep timer take up the same row without exposing format metadata.
+          +    /// 待播清单关闭时，随机和循环显示在状态行右侧。
+               private func playbackStatus(_ music: MusicPlaybackSession) -> some View {
+                   HStack(spacing: 8) {
+                       Group {
+          @@ -353,7 +359,7 @@ struct MusicNowPlayingScreen: View {
+                           } else if music.phase == .resolving {
+                               Text(L10n.text("Finding the best channel…")).foregroundStyle(.secondary)
+                           } else {
+          -                    Color.clear.frame(width: 20)
+          +                    Color.clear.frame(width: 20, height: 1)
+                           }
+                       }
+                       .font(.caption.weight(.semibold))
+          @@ -361,11 +367,14 @@ struct MusicNowPlayingScreen: View {
                        .lineLimit(1)
                        SleepTimerBadge(item: music.sleepItem)
                        Spacer(minLength: 0)
           -            if music.activeRepeat != .off { MusicRepeatBadge(music: music) }
-          +            if music.offersRepeat { MusicRepeatButton(music: music) }
+          +            if panel != .queue {
+          +                MusicPlaybackModeControls(music: music, repeatIconOnly: repeatIconOnly)
+          +                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
+          +            }
                    }
                    .animation(.smooth, value: SleepTimer.shared.isOn)
           -        .animation(.smooth, value: music.activeRepeat)
           -        .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+          +        .animation(.smooth, value: panel)
           +        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
                    .padding(.top, 2)
                }
            
-          @@ -431,42 +434,63 @@ struct MusicNowPlayingScreen: View {
+          @@ -431,52 +440,127 @@ struct MusicNowPlayingScreen: View {
                }
            }
            
           -/// Repeat Off, All or One: a submenu in Now Playing's menu, or the options themselves (`inline`) in the badge's (#3907).
           -struct MusicRepeatPicker: View {
-          +/// 更多菜单可直接选择任一循环模式。
-          +private struct MusicRepeatPicker: View {
+          +/// 更多菜单保留直接选模式和仅显示图标的选项。
+          +private struct MusicRepeatMenu: View {
                let music: MusicPlaybackSession
           -    var inline = false
+          +    @Binding var iconOnly: Bool
            
                var body: some View {
           -        let picker = Picker(selection: Binding(get: { music.repeatMode }, set: { music.setRepeat($0) })) {
-          +        Picker(selection: Binding(get: { music.repeatMode }, set: { music.setRepeat($0) })) {
-                       ForEach(MusicRepeatMode.allCases, id: \.self) { Label($0.label, systemImage: $0.symbol).tag($0) }
+          -            ForEach(MusicRepeatMode.allCases, id: \.self) { Label($0.label, systemImage: $0.symbol).tag($0) }
+          +        Menu {
+          +            Picker(selection: Binding(get: { music.repeatMode }, set: { music.setRepeat($0) })) {
+          +                ForEach(MusicRepeatMode.allCases, id: \.self) { Label($0.label, systemImage: $0.symbol).tag($0) }
+          +            } label: {
+          +                Text(L10n.text("Repeat"))
+          +            }
+          +            .pickerStyle(.inline)
+          +            Divider()
+          +            Toggle(L10n.text("Icon Only"), systemImage: "text.badge.xmark", isOn: $iconOnly)
                    } label: {
-                       Label(L10n.text("Repeat"), systemImage: music.repeatMode.symbol)
+          -            Label(L10n.text("Repeat"), systemImage: music.repeatMode.symbol)
+          +            Label(L10n.text("Repeat"), systemImage: music.activeRepeat.symbol)
                    }
           -        if inline { picker.pickerStyle(.inline) } else { picker.pickerStyle(.menu) }
-          +        .pickerStyle(.menu)
+          +        .menuOrder(.fixed)
                }
            }
            
           -/// Repeat All or One, shown under the scrubber while it is on, so a song set to repeat says so on the page (#3907).
           -/// Tapping it offers the three modes.
           -struct MusicRepeatBadge: View {
-          +/// 进度条下方始终显示循环模式，点击切换到下一种。
-          +private struct MusicRepeatButton: View {
+          +/// 标准播放器和待播清单按同一顺序显示两个按钮。
+          +struct MusicPlaybackModeControls: View {
                let music: MusicPlaybackSession
-          +    @ScaledMetric(relativeTo: .caption) private var arrowScale: CGFloat = 1
+          -    /// Hide the badge's text, leaving its icon, to keep Now Playing clean (#4684).
+          -    @AppStorage("musicRepeatBadgeIconOnly") private var iconOnly = false
+          +    let repeatIconOnly: Bool
            
                var body: some View {
           -        Menu {
           -            MusicRepeatPicker(music: music, inline: true)
-          +        Button {
-          +            music.cycleRepeat()
-                   } label: {
-          -            Label(music.activeRepeat.label, systemImage: music.activeRepeat.symbol)
-          -                .font(.caption.weight(.semibold)).lineLimit(1)
-          -                .padding(.horizontal, 10).padding(.vertical, 4)
-          +            symbol
-          +                .frame(width: 44, height: 26)
-                           .background(.white.opacity(0.1), in: Capsule())
-          +                .frame(width: 44, height: 44)
+          -            Divider()
+          -            Toggle(L10n.text("Icon Only"), systemImage: "text.badge.xmark", isOn: $iconOnly)
+          -        } label: {
+          -            Group {
+          -                if iconOnly {
+          -                    Image(systemName: music.activeRepeat.symbol)
+          -                } else {
+          -                    Label(music.activeRepeat.label, systemImage: music.activeRepeat.symbol)
+          -                }
+          +        HStack(spacing: 8) {
+          +            MusicModeButton(highlighted: music.shuffled, action: { music.toggleShuffle() }) {
+          +                Image(systemName: "shuffle")
+          +                    .font(.caption.weight(.semibold))
+          +            }
+          +            .disabled((music.queue?.tracks.count ?? 0) < 2)
+          +            .accessibilityLabel(L10n.text("Shuffle"))
+          +            .accessibilityAddTraits(music.shuffled ? .isSelected : [])
+          +            .accessibilityIdentifier("music.shuffleMode")
+          +
+          +            if music.offersRepeat {
+          +                MusicRepeatButton(music: music, iconOnly: repeatIconOnly)
+                       }
+          -            .font(.caption.weight(.semibold)).lineLimit(1)
+          -            .padding(.horizontal, 10).padding(.vertical, 4)
+          -            .background(.white.opacity(0.1), in: Capsule())
+          +        }
+          +    }
+          +}
+          +
+          +/// 胶囊绘制与 44 pt 点击区域共用一份布局。
+          +private struct MusicModeButton<Label: View>: View {
+          +    var highlighted = false
+          +    let action: () -> Void
+          +    @ViewBuilder var label: () -> Label
+          +
+          +    var body: some View {
+          +        Button(action: action) {
+          +            label()
+          +                .foregroundStyle(highlighted ? Color.black : Color.white)
+          +                .frame(minWidth: 44, minHeight: 26)
+          +                .background(.white.opacity(highlighted ? 0.9 : 0.1), in: Capsule())
+          +                .frame(minWidth: 44, minHeight: 44)
           +                .contentShape(.rect)
                    }
                    .buttonStyle(.plain)
           -        // Off, All, One from the top wherever the menu opens, not turned upside down above the badge.
           -        .menuOrder(.fixed)
+          +    }
+          +}
+          +
+          +/// 点击后按不重复、列表循环、单曲循环的顺序切换。
+          +private struct MusicRepeatButton: View {
+          +    let music: MusicPlaybackSession
+          +    let iconOnly: Bool
+          +    @ScaledMetric(relativeTo: .caption) private var arrowScale: CGFloat = 1
+          +
+          +    var body: some View {
+          +        MusicModeButton(action: { music.cycleRepeat() }) {
+          +            if iconOnly {
+          +                symbol
+          +            } else {
+          +                HStack(spacing: 4) {
+          +                    symbol
+          +                    Text(music.activeRepeat.label)
+          +                        .font(.caption.weight(.semibold))
+          +                        .lineLimit(1)
+          +                }
+          +                .padding(.horizontal, 10)
+          +            }
+          +        }
                    .accessibilityLabel(L10n.text("Repeat"))
                    .accessibilityValue(music.activeRepeat.label)
                    .accessibilityIdentifier("music.repeatBadge")
@@ -122,17 +307,27 @@ jobs:
           +            Canvas { context, size in
           +                let lineWidth = 1.3 * arrowScale
           +                let start = lineWidth / 2
-          +                let tip = size.width - start
-          +                let head = 2.3 * arrowScale
-          +                var arrows = Path()
+          +                let tip = size.width
+          +                let headBase = tip - 4 * arrowScale
+          +                let headHalfHeight = 3 * arrowScale
+          +                let cornerRadius = 0.65 * arrowScale
+          +                var shafts = Path()
+          +                var heads = Path()
           +                for centerY in [size.height / 4, size.height * 3 / 4] {
-          +                    arrows.move(to: CGPoint(x: start, y: centerY))
-          +                    arrows.addLine(to: CGPoint(x: tip, y: centerY))
-          +                    arrows.move(to: CGPoint(x: tip - head, y: centerY - head))
-          +                    arrows.addLine(to: CGPoint(x: tip, y: centerY))
-          +                    arrows.addLine(to: CGPoint(x: tip - head, y: centerY + head))
+          +                    let center = CGPoint(x: headBase, y: centerY)
+          +                    let top = CGPoint(x: headBase, y: centerY - headHalfHeight)
+          +                    let point = CGPoint(x: tip, y: centerY)
+          +                    let bottom = CGPoint(x: headBase, y: centerY + headHalfHeight)
+          +                    shafts.move(to: CGPoint(x: start, y: centerY))
+          +                    shafts.addLine(to: CGPoint(x: headBase + start, y: centerY))
+          +                    heads.move(to: center)
+          +                    heads.addArc(tangent1End: top, tangent2End: point, radius: cornerRadius)
+          +                    heads.addArc(tangent1End: point, tangent2End: bottom, radius: cornerRadius)
+          +                    heads.addArc(tangent1End: bottom, tangent2End: center, radius: cornerRadius)
+          +                    heads.closeSubpath()
           +                }
-          +                context.stroke(arrows, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+          +                context.stroke(shafts, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+          +                context.fill(heads, with: .foreground)
           +            }
           +            .frame(width: 13.5 * arrowScale, height: 12 * arrowScale)
           +        } else {
@@ -143,14 +338,14 @@ jobs:
            }
            
           diff --git a/Docs/DEVELOPMENT.md b/Docs/DEVELOPMENT.md
-          index b7b56f1..38cce79 100644
+          index b7b56f1..4c7be58 100644
           --- a/Docs/DEVELOPMENT.md
           +++ b/Docs/DEVELOPMENT.md
           @@ -347,6 +347,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
            - **Matching.** Results merge across catalogs by title, artists and duration. Version tags (live, instrumental, remix, cover, re-recorded, acoustic, demo, and other versions such as a Cantonese one) keep different recordings apart. A query that names one song, with or without its artist, plays it directly only when the original is unambiguous.
            - **Quality is measured, not trusted.** `MusicProber` reads at most 256 KiB by Range, parses the header (FLAC STREAMINFO, MP3/ADTS, MP4) and asks the platform decoder when the header leaves something open. Extensions, Content-Type and providers' quality labels are never evidence: CDNs sent FLAC as `audio/x-ogg` or `audio/mpeg`, a request for high quality returned 48 kbps AAC, and an old VKeys endpoint returned 60-second previews. A stream clearly shorter than the recording (beyond max(3 s, 2%)) is a preview and is rejected; with either length unknown it stays unknown. "Lossless first" (the default) plays the first complete, playable lossless stream, else the best lossy one, marked; "Lossless only" fails with a clear message instead.
            - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
-          +- **Repeat.** The standard iPhone and iPad player cycles modes from a 44 × 44 pt button below the scrubber. Two parallel right arrows indicate Repeat Off. The looping modes use the symbols from `MusicRepeatMode`. Audiobooks hide the button.
+          +- **Playback modes.** The standard iPhone and iPad player shows Shuffle and Repeat at the right below the scrubber. Opening Up Next fades out both controls below the scrubber and shows them in its header. Both locations use the same music session and 44 × 44 pt touch targets. Repeat Off uses two parallel right arrows with rounded, filled heads. The More menu offers direct mode selection and an Icon Only setting.
            - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
            
            Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, `-qaMusicNearEnd <s>` (jumps to s seconds before each song's end, to reach Repeat and the next song quickly), and `-musicVolume 0` to keep test runs silent.
