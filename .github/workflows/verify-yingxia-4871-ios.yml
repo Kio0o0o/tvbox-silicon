@@ -1,4 +1,4 @@
-name: 'Build Yingxia iPhone QA #4871'
+name: 'Build Yingxia Music Speed QA'
 
 'on':
   push:
@@ -13,18 +13,18 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 120
     concurrency:
-      group: yingxia-4871-ios-device
+      group: yingxia-music-speed-ios-device
       cancel-in-progress: true
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       JOBS: '2'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      QA_APP_ID: com.jo32.yingxia.ios.qa4871
-      QA_DISPLAY_NAME: Yingxia QA 4871
+      QA_APP_ID: com.jo32.yingxia.ios.qamusicspeed
+      QA_DISPLAY_NAME: Yingxia Music QA
       FORK_QA_BASE: e9f767d566225cb70f2d9a4270a1a413d1a66441
-      BASE_SHA: 'f132ac6f1936693085fe0d0fa2e41e50db3386ab'
-      PATCH_SHA256: 'b37f2d01888e1fcfaeb9eee04d5166e5617e0b865d8b553b77a41d16298695a6'
-      PATCHED_TREE_SHA: '1247cf400d6676fd85ac6cea290701b6f8ed863f'
+      BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
+      PATCH_SHA256: '4d94e1a9c3c9f9e78b7e1bd9b33533287ca63236f05318c61d339096a5bbacdd'
+      PATCHED_TREE_SHA: '4377481b4a3501cc841877e2de1f8016c8c77480'
       MEDIA_BUILDER_SHA256: 'b34f48cd811bbf0fb974ea25191351de27da42f3b599bfd1566e9fe99e4677d8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,157 +43,629 @@ jobs:
             test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
           fi
           git switch --detach "$BASE_SHA"
-          patch="$RUNNER_TEMP/yingxia-4871.patch"
+          patch="$RUNNER_TEMP/yingxia-music-speed.patch"
           cat > "$patch" <<'YINGXIA_QA_PATCH_EOF'
-          diff --git a/App/MusicNowPlayingScreen.swift b/App/MusicNowPlayingScreen.swift
-          index 063b75e..c2e44c9 100644
-          --- a/App/MusicNowPlayingScreen.swift
-          +++ b/App/MusicNowPlayingScreen.swift
-          @@ -1,3 +1,7 @@
-          +// [INPUT]: MusicPlaybackSession 提供播放状态、随机与循环操作。
-          +// [OUTPUT]: 提供 iOS 音乐全屏播放器。
-          +// [POS]: 标准播放器显示模式按钮，播放会话持有模式。
+          diff --git a/App/MusicPlaybackSession.swift b/App/MusicPlaybackSession.swift
+          index 0dd5580..d9e3ce1 100644
+          --- a/App/MusicPlaybackSession.swift
+          +++ b/App/MusicPlaybackSession.swift
+          @@ -1,3 +1,8 @@
+          +// [INPUT]: 依赖 MusicResolver 查找音源，由 AVPlayer 播放音频。
+          +// [OUTPUT]: 提供音乐队列、播放控制和播放状态。
+          +// [POS]: 管理当前歌曲与下一首的音源查询。
+          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
           +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           #if os(iOS)
-           import AVKit
-           import MediaPlayer
-          @@ -13,6 +17,7 @@ struct MusicNowPlayingScreen: View {
-               enum Panel: Hashable { case lyrics, queue }
-               @Environment(Store.self) private var store
-               @Environment(\.verticalSizeClass) private var verticalSizeClass
-          +    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-               @State private var panel: Panel?
-               @StoredSetting(MusicPlayerSkin.key) private var skin = MusicPlayerSkin.standard
-               @State private var tint = Color(white: 0.24)
-          @@ -344,7 +349,7 @@ struct MusicNowPlayingScreen: View {
-                   .environment(\.openRoute, .underNowPlaying(store))
+           import AVFoundation
+           import SwiftUI
+           import TVCore
+          @@ -116,7 +121,11 @@ typealias MusicTrack = TVCore.MusicTrack
+                   if player.rate != 0 { player.rate = Float(speed) }
                }
-           
-          -    /// The current playback status and sleep timer take up the same row without exposing format metadata.
-          +    /// 待播清单关闭时，循环按钮显示在状态行右侧。
-               private func playbackStatus(_ music: MusicPlaybackSession) -> some View {
-                   HStack(spacing: 8) {
-                       Group {
-          @@ -353,7 +358,7 @@ struct MusicNowPlayingScreen: View {
-                           } else if music.phase == .resolving {
-                               Text(L10n.text("Finding the best channel…")).foregroundStyle(.secondary)
-                           } else {
-          -                    Color.clear.frame(width: 20)
-          +                    Color.clear.frame(width: 20, height: 1)
-                           }
-                       }
-                       .font(.caption.weight(.semibold))
-          @@ -361,11 +366,14 @@ struct MusicNowPlayingScreen: View {
-                       .lineLimit(1)
-                       SleepTimerBadge(item: music.sleepItem)
-                       Spacer(minLength: 0)
-          -            if music.activeRepeat != .off { MusicRepeatBadge(music: music) }
-          +            if panel != .queue, music.offersRepeat {
-          +                MusicRepeatButton(music: music)
-          +                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
-          +            }
-                   }
-                   .animation(.smooth, value: SleepTimer.shared.isOn)
-          -        .animation(.smooth, value: music.activeRepeat)
-          -        .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
-          +        .animation(.smooth, value: panel)
-          +        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                   .padding(.top, 2)
-               }
-           
-          @@ -446,37 +454,57 @@ struct MusicRepeatPicker: View {
-               }
-           }
-           
-          -/// Repeat All or One, shown under the scrubber while it is on, so a song set to repeat says so on the page (#3907).
-          -/// Tapping it offers the three modes.
-          -struct MusicRepeatBadge: View {
-          +/// 点击后按不重复、列表循环、单曲循环的顺序切换。
-          +private struct MusicRepeatButton: View {
-          +    private static let iconSize: CGFloat = 15
-               let music: MusicPlaybackSession
-          -    /// Hide the badge's text, leaving its icon, to keep Now Playing clean (#4684).
-          -    @AppStorage("musicRepeatBadgeIconOnly") private var iconOnly = false
-           
-               var body: some View {
-          -        Menu {
-          -            MusicRepeatPicker(music: music, inline: true)
-          -            Divider()
-          -            Toggle(L10n.text("Icon Only"), systemImage: "text.badge.xmark", isOn: $iconOnly)
-          -        } label: {
-          -            Group {
-          -                if iconOnly {
-          -                    Image(systemName: music.activeRepeat.symbol)
-          -                } else {
-          -                    Label(music.activeRepeat.label, systemImage: music.activeRepeat.symbol)
-          -                }
-          -            }
-          -            .font(.caption.weight(.semibold)).lineLimit(1)
-          -            .padding(.horizontal, 10).padding(.vertical, 4)
-          -            .background(.white.opacity(0.1), in: Capsule())
-          +        Button { music.cycleRepeat() } label: {
-          +            symbol
-          +                .foregroundStyle(.white)
-          +                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-          +                .contentShape(.rect)
-                   }
-                   .buttonStyle(.plain)
-          -        // Off, All, One from the top wherever the menu opens, not turned upside down above the badge.
-          -        .menuOrder(.fixed)
-                   .accessibilityLabel(L10n.text("Repeat"))
-                   .accessibilityValue(music.activeRepeat.label)
-                   .accessibilityIdentifier("music.repeatBadge")
-          -        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-          +    }
-          +
-          +    @ViewBuilder private var symbol: some View {
-          +        if music.activeRepeat == .off {
-          +            let arrowScale = Self.iconSize / 12
-          +            Canvas { context, size in
-          +                let lineWidth = 1.34 * arrowScale
-          +                let start = lineWidth / 2
-          +                let tip = size.width
-          +                let headBase = tip - 4 * arrowScale
-          +                let headHalfHeight = 3 * arrowScale
-          +                let cornerRadius = 0.65 * arrowScale
-          +                var shafts = Path()
-          +                var heads = Path()
-          +                for centerY in [size.height / 4, size.height * 3 / 4] {
-          +                    let center = CGPoint(x: headBase, y: centerY)
-          +                    let top = CGPoint(x: headBase, y: centerY - headHalfHeight)
-          +                    let point = CGPoint(x: tip, y: centerY)
-          +                    let bottom = CGPoint(x: headBase, y: centerY + headHalfHeight)
-          +                    shafts.move(to: CGPoint(x: start, y: centerY))
-          +                    shafts.addLine(to: CGPoint(x: headBase + start, y: centerY))
-          +                    heads.move(to: center)
-          +                    heads.addArc(tangent1End: top, tangent2End: point, radius: cornerRadius)
-          +                    heads.addArc(tangent1End: point, tangent2End: bottom, radius: cornerRadius)
-          +                    heads.addArc(tangent1End: bottom, tangent2End: center, radius: cornerRadius)
-          +                    heads.closeSubpath()
-          +                }
-          +                context.stroke(shafts, with: .foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-          +                context.fill(heads, with: .foreground)
-          +            }
-          +            .frame(width: 13 * arrowScale, height: 12 * arrowScale)
-          +        } else {
-          +            Image(systemName: music.activeRepeat.symbol)
-          +                .font(.system(size: Self.iconSize, weight: .semibold))
+               var preferences = MusicPreferences.load() {
+          -        didSet { if preferences != oldValue { preferences.save() } }
+          +        didSet {
+          +            guard preferences != oldValue else { return }
+          +            preferences.save()
+          +            dropPrepared()
           +        }
                }
-           }
+               let library: MusicLibrary
            
+          @@ -151,10 +160,13 @@ typealias MusicTrack = TVCore.MusicTrack
+               private var recordedPlay = false
+               private var lyricsFor: String?
+               private var lastSavedPosition: Double = -10
+          -    /// The next song's channel, found while this one ends (#834), and the song it was asked for: once for each song.
+          -    private var prepared: MusicPreparedSelection?
+          -    private var preparedFor: String?
+          -    private var prepareTask: Task<Void, Never>?
+          +    /// 下一首的查询。即使查询已结束，也保留任务供切歌时读取结果。
+          +    private struct NextPreparation {
+          +        let track: MusicTrack
+          +        let preferences: MusicPreferences
+          +        var lookup: Task<MusicPreparedSelection?, Never>?
+          +    }
+          +    @ObservationIgnored private var preparation: NextPreparation?
+               /// AVPlayer gets this long from a stream being set to sound playing before the stream counts as failed.
+               static let startWindow: Duration = .seconds(10)
+           
+          @@ -561,6 +573,7 @@ typealias MusicTrack = TVCore.MusicTrack
+                   let previous = selection?.probe, at = currentSeconds
+                   let run = UUID(); generation = run
+                   task?.cancel(); startWatch?.cancel()
+          +        if preparation?.track == track { dropPrepared() }
+                   phase = .resolving
+                   let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
+                   task = Task {
+          @@ -644,20 +657,22 @@ typealias MusicTrack = TVCore.MusicTrack
+               private func prepareNextIfDue() {
+                   guard phase == .playing, selection != nil, activeRepeat != .one,
+                         MusicPreparedSelection.isDue(position: position, duration: duration),
+          -              let next = upcoming, preparedFor != next.id else { return }
+          -        prepareTask?.cancel(); prepareTask = nil; prepared = nil
+          -        preparedFor = next.id
+          +              let next = upcoming, preparation?.track != next else { return }
+          +        dropPrepared()
+          +        let preferences = preferences
+          +        preparation = NextPreparation(track: next, preferences: preferences, lookup: nil)
+                   guard next.source == nil, !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
+          -        let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = MusicStreamCache()
+          -        prepareTask = Task { [weak self] in
+          +        let resolver = MusicResolver(preferences: preferences), cache = MusicStreamCache()
+          +        preparation?.lookup = Task {
+                       let started = Date()
+          -            let selection = try? await resolver.select(next, preference: preference, cache: cache)
+          -            guard let self, !Task.isCancelled, self.preparedFor == next.id else { return }
+          -            self.prepareTask = nil
+          -            // Nothing found now: the song is searched for again when it starts, and fails or is skipped then as before.
+          -            guard let selection else { Diagnostics.shared.record(.info, "music", "next song not ready"); return }
+          -            self.prepared = MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
+          +            let selection = try? await resolver.select(next, preference: preferences.quality, cache: cache)
+          +            guard !Task.isCancelled else { return nil }
+          +            guard let selection else {
+          +                Diagnostics.shared.record(.info, "music", "next song not ready")
+          +                return nil
+          +            }
+                       Diagnostics.shared.record(.info, "music", String(format: "next song ready after %.1fs", Date().timeIntervalSince(started)))
+          +            return MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
+                   }
+               }
+           
+          @@ -668,8 +683,8 @@ typealias MusicTrack = TVCore.MusicTrack
+               }
+           
+               private func dropPrepared() {
+          -        prepareTask?.cancel(); prepareTask = nil
+          -        prepared = nil; preparedFor = nil
+          +        preparation?.lookup?.cancel()
+          +        preparation = nil
+               }
+           
+               // MARK: - Playback
+          @@ -690,9 +705,6 @@ typealias MusicTrack = TVCore.MusicTrack
+                   let run = UUID(); generation = run
+                   cued = false
+                   task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel(); lyricsScriptTask?.cancel()
+          -        // The channel found for this song while the last one ended, if it still holds (#834).
+          -        let ready = prepared.flatMap { $0.usable(for: track.id) ? $0 : nil }
+          -        dropPrepared()
+                   tearDownItem()
+                   selection = nil; attempts = []; failureDetail = nil; sourceStream = nil
+                   position = resumeAt ?? 0; duration = track.duration; seekingTo = nil
+          @@ -706,27 +718,39 @@ typealias MusicTrack = TVCore.MusicTrack
+                   phase = .resolving
+                   skipSettings = track.source.map { EpisodeSkipSettings.load(scope: $0.context.id, defaults: skipDefaults()) } ?? EpisodeSkipSettings()
+                   skipPass = EpisodeSkipPass()
+          -        if let source = track.source { loadSource(source, track: track, at: resumeAt, run: run); return }
+          -        let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
+          +        if let source = track.source {
+          +            dropPrepared()
+          +            loadSource(source, track: track, at: resumeAt, run: run)
+          +            return
+          +        }
+                   // A downloaded song plays from its file, with no channel to find.
+                   if let saved = MusicDownloadLibrary.shared.localSelection(for: track) {
+          +            dropPrepared()
+                       Diagnostics.shared.record(.info, "music", "play downloaded \(saved.probe.format.label)")
+                       let length = saved.probe.duration ?? track.duration
+                       start(saved, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
+                       return
+                   }
+          -        if let ready {
+          -            Diagnostics.shared.record(.info, "music", "play prepared \(ready.selection.candidate.provider.rawValue) \(ready.selection.probe.format.label)")
+          -            self.cache = ready.cache
+          -            attempts = ready.selection.attempts
+          -            let length = ready.selection.probe.duration ?? track.duration
+          -            start(ready.selection, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
+          -            return
+          -        }
+          -        Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")
+          +        if preparation?.track != track || preparation?.preferences != preferences { dropPrepared() }
+          +        let preparation = preparation, cache = cache
+                   task = Task {
+          +            let ready = await preparation?.lookup?.value
+          +            // 旧查询在取消后仍可返回。只有当前歌曲能取用结果。
+          +            guard !Task.isCancelled, self.generation == run else { return }
+          +            self.preparation = nil
+          +            let preferences = self.preferences, preference = preferences.quality
+          +            let resolver = MusicResolver(preferences: preferences)
+                       do {
+          -                let selection = try await resolver.select(track, preference: preference, cache: cache)
+          +                let selection: MusicPlaybackSelection
+          +                if let ready, preparation?.preferences == preferences, ready.usable(for: track.id),
+          +                   resolver.candidates(for: ready.selection.track).contains(ready.selection.candidate) {
+          +                    Diagnostics.shared.record(.info, "music", "play prepared \(ready.selection.candidate.provider.rawValue) \(ready.selection.probe.format.label)")
+          +                    self.cache = ready.cache
+          +                    selection = ready.selection
+          +                } else {
+          +                    Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")
+          +                    selection = try await resolver.select(track, preference: preference, cache: cache, hedgeSlowLX: true)
+          +                }
+                           guard self.generation == run else { return }
+                           self.attempts = selection.attempts
+                           // A saved position only applies to a stream as long as the song, well before its end.
+          diff --git a/App/Store.swift b/App/Store.swift
+          index b71566d..d46480c 100644
+          --- a/App/Store.swift
+          +++ b/App/Store.swift
+          @@ -1,3 +1,7 @@
+          +// [INPUT]: TVCore 提供订阅、音源、播放会话所需的数据与服务。
+          +// [OUTPUT]: 向界面提供当前配置及各模块的可见状态。
+          +// [POS]: App 的状态入口，连接订阅配置与导航、播放模块。
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           import SwiftUI
+           import TVCore
+           
+          @@ -235,7 +239,13 @@ import TVCore
+               var hiddenSections: [AppSection] {
+                   // Cloud Files is part of Sources now: a signed-in drive's tile there opens its files. The section stays so saved
+                   // tab orders and launch pages still read; it is never listed.
+          -        var hidden: [AppSection] = extrasUnlocked ? [.files] : [.music, .files]
+          +        #if YINGXIA_MUSIC_SPEED_QA
+          +        // 独立测试版允许使用已启用的洛雪音乐源做对比。
+          +        let showsMusic = extrasUnlocked || lxSources.contains(where: \.enabled)
+          +        #else
+          +        let showsMusic = extrasUnlocked
+          +        #endif
+          +        var hidden: [AppSection] = showsMusic ? [.files] : [.music, .files]
+                   if MangaStore.shared.repositories.isEmpty { hidden.append(.manga) }
+                   if NovelStore.shared.lists.isEmpty { hidden.append(.novels) }
+                   return hidden
           diff --git a/Docs/DEVELOPMENT.md b/Docs/DEVELOPMENT.md
-          index b7b56f1..842d254 100644
+          index b7b56f1..cfa5e34 100644
           --- a/Docs/DEVELOPMENT.md
           +++ b/Docs/DEVELOPMENT.md
-          @@ -347,6 +347,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
+          @@ -345,6 +345,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
+           - **Channels.** A catalog plus a resolver is a channel. `MusicResolver.order` tries the primaries first (Migu through Migu's own servers, Kuwo through Nianxin, QQ through VKeys, NetEase through GD Studio), then the fallbacks (Kuwo through Xinghai, NetEase through Nianxin, QQ through HYW, NetEase through Xinghai). At most two resolve at once, within 15 seconds per song. When every channel fails, the song is looked up in the catalogs it was not found in. Addresses are reused only within one playback.
+           - **Service limits.** GD Studio allows 50 requests per 5 minutes, is for personal non-commercial use, and asks to be credited; Xinghai is held to 30 per 5 minutes. The player credits both. `MusicSourceHealth` keeps these budgets and cools a failing service down (1 minute, doubling up to 30; 10 minutes after upstream risk control). HYW stays off until the user enters its key in Music settings; the key is never committed or logged.
            - **Matching.** Results merge across catalogs by title, artists and duration. Version tags (live, instrumental, remix, cover, re-recorded, acoustic, demo, and other versions such as a Cantonese one) keep different recordings apart. A query that names one song, with or without its artist, plays it directly only when the original is unambiguous.
+          +- **Starting a song.** A listener who advances to the prepared track can use its current lookup if the track and music preferences still match. When no prepared result is usable, a foreground lossless lookup can give one eligible LX source a head start while the first one is pending. A fallback can win early only after its full-length lossless audio passes the existing probe. Background preparation uses the ordinary lookup.
            - **Quality is measured, not trusted.** `MusicProber` reads at most 256 KiB by Range, parses the header (FLAC STREAMINFO, MP3/ADTS, MP4) and asks the platform decoder when the header leaves something open. Extensions, Content-Type and providers' quality labels are never evidence: CDNs sent FLAC as `audio/x-ogg` or `audio/mpeg`, a request for high quality returned 48 kbps AAC, and an old VKeys endpoint returned 60-second previews. A stream clearly shorter than the recording (beyond max(3 s, 2%)) is a preview and is rejected; with either length unknown it stays unknown. "Lossless first" (the default) plays the first complete, playable lossless stream, else the best lossy one, marked; "Lossless only" fails with a clear message instead.
            - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
-          +- **Playback modes.** The standard iPhone and iPad player shows a Repeat icon below the scrubber, aligned with the trailing edge of the remaining time. It cycles between Off, All and One, with a 44 × 44 pt touch target. The icon uses the same 15 pt semibold design as the queue controls. Two parallel right arrows with rounded heads mark Repeat Off. Opening Up Next fades out the icon. The queue header offers Shuffle and Repeat through the same music session. VoiceOver announces the repeat mode. The More menu offers direct repeat selection.
            - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
+          diff --git a/Sources/TVCore/MusicLXSources.swift b/Sources/TVCore/MusicLXSources.swift
+          index 37447f4..8cb82d9 100644
+          --- a/Sources/TVCore/MusicLXSources.swift
+          +++ b/Sources/TVCore/MusicLXSources.swift
+          @@ -1,3 +1,8 @@
+          +// [INPUT]: 订阅源脚本、QuickJS 会话与音乐通道健康记录。
+          +// [OUTPUT]: 导入洛雪音源，并为指定歌曲解析播放地址。
+          +// [POS]: 同一目录的音源共享通道预算，各脚本保留自己的运行时。
+          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           import Foundation
            
-           Tests: `MusicTests`, `MusicLibraryTests` and `MusicMiguKuwoTests` run offline. `TVBOX_MUSIC_LIVE=1 swift test --filter MusicLiveTests` resolves real sample songs and prints what each one got; run it by hand, not in CI. Debug launch arguments: `-qaSection music -qaQuery <text>`, plus `-qaMusicKind albums`, `-qaMusicOpen 1`, `-qaMusicPlay 1`, `-qaMusicLyrics 1`, `-qaNowPlaying artwork|lyrics|queue`, `-qaMusicNearEnd <s>` (jumps to s seconds before each song's end, to reach Repeat and the next song quickly), and `-musicVolume 0` to keep test runs silent.
+           /// LX Music (洛雪音乐) custom sources: scripts a listener imports that turn a catalog song ID into an
+          @@ -290,6 +295,8 @@ public actor LXSourceRuntime {
+               public static let shared = LXSourceRuntime()
+               private var sessions: [String: ScriptSession] = [:]
+               private var recent: [String] = []
+          +    private var lookups: [String: Int] = [:]
+          +    private var speculative: Set<String> = []
+               static let maximumSessions = 3
+               /// A lookup's share of the resolver's eight seconds per channel.
+               static let lookupSeconds: Double = 7.5
+          @@ -314,7 +321,24 @@ public actor LXSourceRuntime {
+               }
+           
+               /// The address `source` gives for one song.
+          -    func musicURL(_ source: LXSource, library: LXSourceLibrary, key: String, quality: String, musicInfo: [String: JSONValue]) async throws -> URL {
+          +    func musicURL(_ source: LXSource, library: LXSourceLibrary, key: String, quality: String, musicInfo: [String: JSONValue],
+          +                  idleOnly: Bool = false, admit: (@Sendable () async throws -> Void)? = nil) async throws -> URL {
+          +        // 每个备用查询占用一个空闲脚本。随后到达的查询等待释放，避免同时启动同一脚本。
+          +        if idleOnly {
+          +            guard lookups[source.id] == nil else { throw LXLookupBusy() }
+          +            speculative.insert(source.id)
+          +        } else {
+          +            while speculative.contains(source.id) { try await Task.sleep(for: .milliseconds(25)) }
+          +        }
+          +        lookups[source.id, default: 0] += 1
+          +        defer {
+          +            let left = (lookups[source.id] ?? 1) - 1
+          +            lookups[source.id] = left > 0 ? left : nil
+          +            if idleOnly { speculative.remove(source.id) }
+          +        }
+          +        try Task.checkCancellation()
+          +        try await admit?()
+          +        try Task.checkCancellation()
+                   let session: ScriptSession
+                   if let running = sessions[source.id] {
+                       session = running
+          @@ -327,6 +351,7 @@ public actor LXSourceRuntime {
+                   let input: JSONValue = .object(["source": .string(key), "quality": .string(quality), "musicInfo": .object(musicInfo)])
+                   let json = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+                   let envelope = await session.evaluate("__lx.musicUrl(\(json))", within: Self.lookupSeconds)
+          +        try Task.checkCancellation()
+                   if let address = envelope["value"]?["url"]?.string, let url = URL(string: address), url.host() != nil { return url }
+                   // The script's own message can hold its API's address or key, so it is not passed on.
+                   if envelope["error"]?.string?.contains("interrupted") == true { throw MusicProviderError.timeout }
+          @@ -345,6 +370,8 @@ public actor LXSourceRuntime {
+               }
+           }
+           
+          +private struct LXLookupBusy: Error {}
+          +
+           /// The enabled LX sources as one channel: each source that covers the catalog is asked in turn.
+           public struct LXMusicProvider: MusicStreamAlternatives {
+               public let id = MusicProviderID.lx
+          @@ -377,25 +404,158 @@ public struct LXMusicProvider: MusicStreamAlternatives {
+                   for source in await ordered(for: platform) where !skipping.contains(Self.upstream(source)) {
+                       guard let declared = source.sources[key],
+                             let tier = LXSourceKey.quality(from: declared, for: quality) else { continue }
+          -            try Task.checkCancellation()
+          -            try await health.admit("lx")
+          -            let healthKey = Self.healthKey(source, platform), started = Date()
+                       do {
+          -                let url = try await runtime.musicURL(source, library: library, key: key, quality: tier, musicInfo: info)
+          -                await health.record(healthKey, error: nil)
+          -                return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: Self.upstream(source))
+          +                return try await address(source, platform: platform, key: key, tier: tier, info: info)
+                       } catch {
+                           failure = MusicProviderError(error)
+          -                // The channel's time ran out while this source was still thinking: that is this source's timeout, and the
+          -                // sources after it never got a turn.
+          -                let slow = failure == .cancelled && Date().timeIntervalSince(started) >= Self.slowAnswer
+          -                await health.record(healthKey, error: slow ? .timeout : failure)
+          +                if case .rateLimited = failure { throw failure }
+                           if failure == .cancelled { throw failure }
+                       }
+                   }
+                   throw failure
+               }
+           
+          +    private func address(_ source: LXSource, platform: MusicPlatform, key: String, tier: String, info: [String: JSONValue],
+          +                         idleOnly: Bool = false, race: Bool = false) async throws -> ResolvedMusicStream {
+          +        let healthKey = Self.healthKey(source, platform), started = Date()
+          +        do {
+          +            let url = try await runtime.musicURL(source, library: library, key: key, quality: tier, musicInfo: info,
+          +                                                 idleOnly: idleOnly) { try await health.admit("lx") }
+          +            await health.record(healthKey, error: nil)
+          +            return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: Self.upstream(source))
+          +        } catch let busy as LXLookupBusy {
+          +            throw busy
+          +        } catch {
+          +            let failure = MusicProviderError(error)
+          +            if case .rateLimited = failure { throw failure }
+          +            // 竞速取消不计失败。顺序查询保留通道耗尽预算时对慢音源的记录。
+          +            let slow = !race && failure == .cancelled && Date().timeIntervalSince(started) >= Self.slowAnswer
+          +            await health.record(healthKey, error: slow ? .timeout : failure)
+          +            throw failure
+          +        }
+          +    }
+          +
+          +    private struct PlaybackLookup: Sendable {
+          +        let platform: MusicPlatform
+          +        let key: String
+          +        let info: [String: JSONValue]
+          +        var deadline: Date
+          +        let verify: @Sendable (ResolvedMusicStream) async throws -> MusicProbeResult
+          +    }
+          +
+          +    private struct SourceTier: Sendable {
+          +        let source: LXSource
+          +        let tier: String
+          +        var declaresLossless: Bool { tier == "flac" || tier == "flac24bit" }
+          +    }
+          +
+          +    private enum PlaybackReply: Sendable {
+          +        case playable(MusicStreamCache.Entry)
+          +        case failed(MusicProviderError, hasAddress: Bool)
+          +    }
+          +
+          +    private enum PlaybackEvent: Sendable {
+          +        case delayElapsed
+          +        case reply(Int, PlaybackReply?)
+          +    }
+          +
+          +    /// 同一目录下，首个无损音源响应慢时，只提前尝试一个无损备用音源。验证结果决定是否播放。
+          +    func resolveForForegroundPlayback(_ songID: String, platform: MusicPlatform, track: MusicTrack, deadline: Date,
+          +                                      verify: @escaping @Sendable (ResolvedMusicStream) async throws -> MusicProbeResult) async throws -> MusicStreamCache.Entry? {
+          +        let key = LXSourceKey.key(platform)
+          +        let options = await ordered(for: platform).compactMap { source -> SourceTier? in
+          +            guard let declared = source.sources[key], let tier = LXSourceKey.quality(from: declared, for: .lossless) else { return nil }
+          +            return SourceTier(source: source, tier: tier)
+          +        }
+          +        guard options.count >= 2, options[0].declaresLossless, options[1].declaresLossless,
+          +              options[0].source.id != options[1].source.id,
+          +              !(await health.failing(Self.healthKey(options[0].source, platform))),
+          +              !(await health.failing(Self.healthKey(options[1].source, platform))) else { return nil }
+          +        let lookup = PlaybackLookup(platform: platform, key: key,
+          +                                    info: LXSourceKey.musicInfo(songID: songID, platform: platform, track: track), deadline: deadline, verify: verify)
+          +        let initialAddressDeadline = min(deadline, Date().addingTimeInterval(8))
+          +        let firstTwo = await firstPlaybackReplies(options[0], fallback: options[1], lookup: lookup)
+          +        var failure = MusicProviderError.noResource
+          +        var unplayable: MusicProviderError?
+          +        for (index, option) in options.enumerated() {
+          +            try Task.checkCancellation()
+          +            // 备用源优先验证成功时，保留其结果，不再等第一个源。
+          +            if index == 0, firstTwo[0] == nil, case .playable(let verified)? = firstTwo[1] { return verified }
+          +            let reply: PlaybackReply?
+          +            if let early = firstTwo[index] { reply = early }
+          +            else {
+          +                var sequential = lookup
+          +                if unplayable == nil { sequential.deadline = initialAddressDeadline }
+          +                reply = await playbackReply(option, lookup: sequential)
+          +            }
+          +            guard let reply else { continue }
+          +            switch reply {
+          +            case .playable(let verified): return verified
+          +            case .failed(let error, let hasAddress):
+          +                if hasAddress { unplayable = error }
+          +                else { failure = error }
+          +                if error == .cancelled { throw error }
+          +                if case .rateLimited = error { throw unplayable ?? error }
+          +            }
+          +        }
+          +        throw unplayable ?? failure
+          +    }
+          +
+          +    private static let foregroundFallbackDelay: Duration = .milliseconds(1_250)
+          +
+          +    private func firstPlaybackReplies(_ first: SourceTier, fallback: SourceTier, lookup: PlaybackLookup) async -> [Int: PlaybackReply] {
+          +        await withTaskGroup(of: PlaybackEvent.self) { group in
+          +            group.addTask { .reply(0, await playbackReply(first, lookup: lookup, racing: true)) }
+          +            group.addTask {
+          +                try? await Task.sleep(for: Self.foregroundFallbackDelay)
+          +                return .delayElapsed
+          +            }
+          +            var replies: [Int: PlaybackReply] = [:]
+          +            var startedFallback = false
+          +            for await event in group {
+          +                guard !Task.isCancelled else { group.cancelAll(); break }
+          +                switch event {
+          +                case .delayElapsed:
+          +                    guard lookup.deadline.timeIntervalSinceNow > 1 else { continue }
+          +                    startedFallback = true
+          +                    group.addTask { .reply(1, await playbackReply(fallback, lookup: lookup, idleOnly: true, racing: true)) }
+          +                case .reply(let index, let reply):
+          +                    if index == 0 {
+          +                        if case .playable(let verified)? = reply,
+          +                           !startedFallback || (verified.probe.format.isLossless && verified.probe.completeness == .complete) {
+          +                            group.cancelAll()
+          +                            return [0: .playable(verified)]
+          +                        }
+          +                        if !startedFallback { group.cancelAll(); return [0: reply].compactMapValues { $0 } }
+          +                    } else if case .playable(let verified)? = reply,
+          +                              verified.probe.format.isLossless, verified.probe.completeness == .complete {
+          +                        group.cancelAll()
+          +                        return [1: .playable(verified)]
+          +                    }
+          +                    replies[index] = reply
+          +                }
+          +            }
+          +            return replies
+          +        }
+          +    }
+          +
+          +    private func playbackReply(_ option: SourceTier, lookup: PlaybackLookup, idleOnly: Bool = false, racing: Bool = false) async -> PlaybackReply? {
+          +        var hasAddress = false
+          +        do {
+          +            let stream = try await MusicHTTP.withTimeout(min(8, lookup.deadline.timeIntervalSinceNow)) {
+          +                try await address(option.source, platform: lookup.platform, key: lookup.key, tier: option.tier, info: lookup.info,
+          +                                  idleOnly: idleOnly, race: racing)
+          +            }
+          +            hasAddress = true
+          +            let probe = try await lookup.verify(stream)
+          +            return .playable(.init(stream: stream, probe: probe))
+          +        } catch is LXLookupBusy {
+          +            return nil
+          +        } catch {
+          +            return .failed(MusicProviderError(error), hasAddress: hasAddress)
+          +        }
+          +    }
+          +
+               public static func upstream(_ source: LXSource) -> String { "lx:" + source.info.name }
+           
+               /// One source's own record for one catalog, so a source that keeps failing or timing out is asked after the others
+          diff --git a/Sources/TVCore/MusicResolution.swift b/Sources/TVCore/MusicResolution.swift
+          index 0992b9b..5d1d41c 100644
+          --- a/Sources/TVCore/MusicResolution.swift
+          +++ b/Sources/TVCore/MusicResolution.swift
+          @@ -1,3 +1,8 @@
+          +// [INPUT]: 音乐通道、候选音源、探测结果和通道健康记录。
+          +// [OUTPUT]: 按播放偏好选出可播放的音源，并保留后备通道。
+          +// [POS]: TVCore 在播放器与上游音源之间执行音质校验和回退。
+          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           import AVFoundation
+           import Foundation
+           
+          @@ -227,7 +232,7 @@ public enum AVFoundationMusicInspector {
+           /// Addresses resolved during one playback, so switching channels or recovering reuses them. A new
+           /// song starts a new cache: an address whose lifetime is unknown is resolved again next time.
+           public actor MusicStreamCache {
+          -    struct Entry { var stream: ResolvedMusicStream; var probe: MusicProbeResult }
+          +    struct Entry: Sendable { var stream: ResolvedMusicStream; var probe: MusicProbeResult }
+               private var entries: [String: Entry] = [:]
+               public init() {}
+               func get(_ id: String, now: Date = Date()) -> Entry? {
+          @@ -339,7 +344,7 @@ public struct MusicResolver: Sendable {
+               }
+           
+               public func select(_ track: MusicTrack, preference: MusicQualityPreference, excluding: Set<String> = [],
+          -                       cache: MusicStreamCache = MusicStreamCache()) async throws -> MusicPlaybackSelection {
+          +                       cache: MusicStreamCache = MusicStreamCache(), hedgeSlowLX: Bool = false) async throws -> MusicPlaybackSelection {
+                   let deadline = Date().addingTimeInterval(budget)
+                   let quality = preference.requested
+                   var (queue, cooling) = await pending(for: track, asked: excluding)
+          @@ -384,7 +389,10 @@ public struct MusicResolver: Sendable {
+                       let asking = current
+                       let winner: Found? = await withTaskGroup(of: (MusicCandidate, Result<(ResolvedMusicStream, MusicProbeResult), MusicProviderError>, Double).self) { group in
+                           for candidate in wave {
+          -                    group.addTask { await self.attempt(candidate, track: asking, quality: quality, timeout: remaining, cache: cache) }
+          +                    group.addTask {
+          +                        await self.attempt(candidate, track: asking, quality: quality, timeout: remaining, cache: cache,
+          +                                           hedgeSlowLX: hedgeSlowLX && wave.count == 1)
+          +                    }
+                           }
+                           for await (candidate, result, seconds) in group {
+                               switch result {
+          @@ -538,7 +546,7 @@ public struct MusicResolver: Sendable {
+               }
+           
+               private func attempt(_ candidate: MusicCandidate, track: MusicTrack, quality: MusicAudioQuality, timeout: TimeInterval,
+          -                         cache: MusicStreamCache) async
+          +                         cache: MusicStreamCache, hedgeSlowLX: Bool = false) async
+                   -> (MusicCandidate, Result<(ResolvedMusicStream, MusicProbeResult), MusicProviderError>, Double) {
+                   let start = Date()
+                   // Each quality gets its own address: a lossless resolution is no stand-in for a 128 kbps request.
+          @@ -548,31 +556,46 @@ public struct MusicResolver: Sendable {
+                   do {
+                       guard let provider = providers[candidate.provider] else { throw MusicProviderError.authRequired }
+                       let deadline = start.addingTimeInterval(timeout)
+          -            var stream = try await MusicHTTP.withTimeout(min(8, timeout)) {
+          -                try await provider.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality)
+          +            let checked: MusicStreamCache.Entry?
+          +            if hedgeSlowLX, quality == .lossless, let lx = provider as? LXMusicProvider {
+          +                checked = try await lx.resolveForForegroundPlayback(candidate.songID, platform: candidate.platform, track: track,
+          +                                                                    deadline: deadline) { stream in
+          +                    await health.record(key, error: nil)
+          +                    return try await playable(stream, track: track)
+          +                }
+          +            } else {
+          +                checked = nil
+                       }
+          -            await health.record(key, error: nil)
+          +            var stream: ResolvedMusicStream
+                       var probe: MusicProbeResult
+          -            // An address that doesn't play is the source's, not the channel's: a channel of several sources (LX
+          -            // Music) is asked again without it. A song only LX sources find (Jay Chou's, which NetEase, Kuwo and
+          -            // Migu don't carry) otherwise failed whenever the first source's server was down or gave a preview.
+          -            var skipped: Set<String> = []
+          -            while true {
+          -                do {
+          -                    probe = try await playable(stream, track: track)
+          -                    break
+          -                } catch {
+          -                    let failure = MusicProviderError(error)
+          -                    guard let alternatives = provider as? any MusicStreamAlternatives, let upstream = stream.upstream,
+          -                          failure != .cancelled, deadline.timeIntervalSinceNow > 1 else { throw failure }
+          -                    skipped.insert(upstream)
+          -                    Diagnostics.shared.record(.info, "music", "\(candidate.provider.rawValue) \(candidate.platform.rawValue) \(upstream) unplayable: \(failure.detail)")
+          -                    let left = deadline.timeIntervalSinceNow, tried = skipped
+          -                    // No source left, or none answers: the address that didn't play is the reason.
+          -                    guard let next = try? await MusicHTTP.withTimeout(min(8, left), {
+          -                        try await alternatives.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality, skipping: tried)
+          -                    }) else { throw failure }
+          -                    stream = next
+          +            if let checked {
+          +                stream = checked.stream; probe = checked.probe
+          +            } else {
+          +                stream = try await MusicHTTP.withTimeout(min(8, timeout)) {
+          +                    try await provider.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality)
+          +                }
+          +                await health.record(key, error: nil)
+          +                // An address that doesn't play is the source's, not the channel's: a channel of several sources (LX
+          +                // Music) is asked again without it. A song only LX sources find (Jay Chou's, which NetEase, Kuwo and
+          +                // Migu don't carry) otherwise failed whenever the first source's server was down or gave a preview.
+          +                var skipped: Set<String> = []
+          +                while true {
+          +                    do {
+          +                        probe = try await playable(stream, track: track)
+          +                        break
+          +                    } catch {
+          +                        let failure = MusicProviderError(error)
+          +                        guard let alternatives = provider as? any MusicStreamAlternatives, let upstream = stream.upstream,
+          +                              failure != .cancelled, deadline.timeIntervalSinceNow > 1 else { throw failure }
+          +                        skipped.insert(upstream)
+          +                        Diagnostics.shared.record(.info, "music", "\(candidate.provider.rawValue) \(candidate.platform.rawValue) \(upstream) unplayable: \(failure.detail)")
+          +                        let left = deadline.timeIntervalSinceNow, tried = skipped
+          +                        // No source left, or none answers: the address that didn't play is the reason.
+          +                        guard let next = try? await MusicHTTP.withTimeout(min(8, left), {
+          +                            try await alternatives.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality, skipping: tried)
+          +                        }) else { throw failure }
+          +                        stream = next
+          +                    }
+                           }
+                       }
+                       await cache.put(cacheKey, .init(stream: stream, probe: probe))
+          diff --git a/Tests/TVCoreTests/MusicLXSourcesTests.swift b/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          index 33ff6c5..be1600b 100644
+          --- a/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          +++ b/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          @@ -1,3 +1,8 @@
+          +// [INPUT]: 受控洛雪音源脚本、QuickJS 运行时与测试用健康记录。
+          +// [OUTPUT]: 验证音源导入、解析顺序、质量筛选和脚本桥接。
+          +// [POS]: TVCore 测试套件覆盖洛雪音源的本地契约。
+          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
+           import Foundation
+           import Security
+           import Testing
+          @@ -160,6 +165,53 @@ private func temporaryLibrary() throws -> (LXSourceLibrary, URL, UserDefaults) {
+               #expect(resolver.candidates(for: track).map { "\($0.provider.rawValue):\($0.platform.rawValue)" } == ["nianxin:kuwo", "vkeys:qq", "lx:qq", "lx:kuwo"])
+           }
+           
+          +private func foregroundLXScript(name: String, wait: Int) -> String {
+          +    """
+          +    /*! @name \(name)
+          +     */
+          +    const { on, send } = globalThis.lx;
+          +    on('request', async () => {
+          +      await new Promise(resolve => setTimeout(resolve, \(wait)));
+          +      return 'https://audio.example/\(name)';
+          +    });
+          +    send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } });
+          +    """
+          +}
+          +
+          +@Test(arguments: [true, false]) func lxForegroundFallbackMustVerifyLossless(fallbackIsLossless: Bool) async throws {
+          +    let (library, folder, _) = try temporaryLibrary()
+          +    defer { try? FileManager.default.removeItem(at: folder) }
+          +    let runtime = LXSourceRuntime(), health = MusicHealth(file: nil)
+          +    let first = try await library.add(script: foregroundLXScript(name: "first", wait: 3_500), origin: nil, runtime: runtime)
+          +    let fallback = try await library.add(script: foregroundLXScript(name: "fallback", wait: 0), origin: nil, runtime: runtime)
+          +    if fallbackIsLossless { await runtime.close(fallback.id) }
+          +    let provider = try #require(LXMusicProvider(sources: [first, fallback], library: library, runtime: runtime, health: health))
+          +    let track = MusicTrack(platform: .qq, songID: "q", title: "t", artists: ["a"], duration: 120)
+          +    let checked = try await provider.resolveForForegroundPlayback("q", platform: .qq, track: track, deadline: Date().addingTimeInterval(10)) { stream in
+          +        let codec: MusicCodec = stream.upstream == "lx:fallback" && !fallbackIsLossless ? .mp3 : .flac
+          +        return MusicProbeResult(format: MusicAudioFormat(codec: codec), duration: 120, completeness: .complete, evidence: [.header])
+          +    }
+          +    #expect(checked?.stream.upstream == (fallbackIsLossless ? "lx:fallback" : "lx:first"))
+          +    #expect(checked?.probe.format.isLossless == true)
+          +    #expect(await health.remaining("lx") == 58)
+          +    #expect(await health.failing(LXMusicProvider.healthKey(first, .qq)) == false)
+          +}
+          +
+          +@Test func lxFastForegroundSoundUsesOneRequest() async throws {
+          +    let (library, folder, _) = try temporaryLibrary()
+          +    defer { try? FileManager.default.removeItem(at: folder) }
+          +    let runtime = LXSourceRuntime(), health = MusicHealth(file: nil)
+          +    let first = try await library.add(script: foregroundLXScript(name: "first", wait: 0), origin: nil, runtime: runtime)
+          +    let fallback = try await library.add(script: foregroundLXScript(name: "fallback", wait: 0), origin: nil, runtime: runtime)
+          +    let provider = try #require(LXMusicProvider(sources: [first, fallback], library: library, runtime: runtime, health: health))
+          +    let track = MusicTrack(platform: .qq, songID: "q", title: "t", artists: ["a"], duration: 120)
+          +    let checked = try await provider.resolveForForegroundPlayback("q", platform: .qq, track: track, deadline: Date().addingTimeInterval(10)) { _ in
+          +        MusicProbeResult(format: MusicAudioFormat(codec: .flac), duration: 120, completeness: .complete, evidence: [.header])
+          +    }
+          +    #expect(checked?.stream.upstream == "lx:first")
+          +    #expect(await health.remaining("lx") == 59)
+          +}
+          +
+           @Test func rsaWithoutPaddingMatchesNode() throws {
+               let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 1024]
+               let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
           YINGXIA_QA_PATCH_EOF
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -389,7 +861,7 @@ jobs:
           xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS -configuration Debug \
             -destination 'generic/platform=iOS' -derivedDataPath build/QA-ios -jobs 2 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= ICLOUD_ENTITLEMENTS= \
-            YINGXIA_APP_ID="$QA_APP_ID" 2>&1 | tee build/qa-ios-build.log
+            YINGXIA_APP_ID="$QA_APP_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG YINGXIA_MUSIC_SPEED_QA' 2>&1 | tee build/qa-ios-build.log
 
       - name: Package the separate unsigned QA app
         run: |
@@ -436,7 +908,7 @@ jobs:
           done
           test "$(plutil -extract CFBundleIdentifier raw "$staging_app/Info.plist")" = "$QA_APP_ID"
           cmp "$app/$executable" "$staging_app/$executable"
-          ipa=build/qa-ipa/Yingxia-4871-iPhone-unsigned.ipa
+          ipa=build/qa-ipa/Yingxia-Music-Speed-iPhone.ipa
           ditto -c -k --keepParent "$stage/Payload" "$ipa"
           unzip -tq "$ipa"
           unzip -p "$ipa" "Payload/TVBox-iOS.app/$executable" | cmp "$app/$executable" -
@@ -454,7 +926,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-4871-unsigned-ios
+          name: yingxia-music-speed-unsigned-ios
           path: build/qa-ipa/
           if-no-files-found: error
           compression-level: 0
@@ -463,7 +935,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
-          name: yingxia-4871-ios-build-log
+          name: yingxia-music-speed-ios-build-log
           path: build/qa-ios-build.log
           if-no-files-found: ignore
           retention-days: 7
