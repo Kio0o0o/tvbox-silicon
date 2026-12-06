@@ -1,4 +1,4 @@
-name: 'Build Yingxia Music Speed QA'
+name: 'Build Yingxia Music Speed QA v2'
 
 'on':
   push:
@@ -23,8 +23,8 @@ jobs:
       QA_DISPLAY_NAME: Yingxia Music QA
       FORK_QA_BASE: e9f767d566225cb70f2d9a4270a1a413d1a66441
       BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
-      PATCH_SHA256: '4d94e1a9c3c9f9e78b7e1bd9b33533287ca63236f05318c61d339096a5bbacdd'
-      PATCHED_TREE_SHA: '4377481b4a3501cc841877e2de1f8016c8c77480'
+      PATCH_SHA256: 'ba1818f45ee6a3159774bff39af7416f4705987f83df4f4f13cf591f233f5e24'
+      PATCHED_TREE_SHA: 'a2df529509f8a49fe05bb3711923496a5ec8ac03'
       MEDIA_BUILDER_SHA256: 'b34f48cd811bbf0fb974ea25191351de27da42f3b599bfd1566e9fe99e4677d8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,629 +44,13 @@ jobs:
           fi
           git switch --detach "$BASE_SHA"
           patch="$RUNNER_TEMP/yingxia-music-speed.patch"
-          cat > "$patch" <<'YINGXIA_QA_PATCH_EOF'
-          diff --git a/App/MusicPlaybackSession.swift b/App/MusicPlaybackSession.swift
-          index 0dd5580..d9e3ce1 100644
-          --- a/App/MusicPlaybackSession.swift
-          +++ b/App/MusicPlaybackSession.swift
-          @@ -1,3 +1,8 @@
-          +// [INPUT]: 依赖 MusicResolver 查找音源，由 AVPlayer 播放音频。
-          +// [OUTPUT]: 提供音乐队列、播放控制和播放状态。
-          +// [POS]: 管理当前歌曲与下一首的音源查询。
-          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
-          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           import AVFoundation
-           import SwiftUI
-           import TVCore
-          @@ -116,7 +121,11 @@ typealias MusicTrack = TVCore.MusicTrack
-                   if player.rate != 0 { player.rate = Float(speed) }
-               }
-               var preferences = MusicPreferences.load() {
-          -        didSet { if preferences != oldValue { preferences.save() } }
-          +        didSet {
-          +            guard preferences != oldValue else { return }
-          +            preferences.save()
-          +            dropPrepared()
-          +        }
-               }
-               let library: MusicLibrary
-           
-          @@ -151,10 +160,13 @@ typealias MusicTrack = TVCore.MusicTrack
-               private var recordedPlay = false
-               private var lyricsFor: String?
-               private var lastSavedPosition: Double = -10
-          -    /// The next song's channel, found while this one ends (#834), and the song it was asked for: once for each song.
-          -    private var prepared: MusicPreparedSelection?
-          -    private var preparedFor: String?
-          -    private var prepareTask: Task<Void, Never>?
-          +    /// 下一首的查询。即使查询已结束，也保留任务供切歌时读取结果。
-          +    private struct NextPreparation {
-          +        let track: MusicTrack
-          +        let preferences: MusicPreferences
-          +        var lookup: Task<MusicPreparedSelection?, Never>?
-          +    }
-          +    @ObservationIgnored private var preparation: NextPreparation?
-               /// AVPlayer gets this long from a stream being set to sound playing before the stream counts as failed.
-               static let startWindow: Duration = .seconds(10)
-           
-          @@ -561,6 +573,7 @@ typealias MusicTrack = TVCore.MusicTrack
-                   let previous = selection?.probe, at = currentSeconds
-                   let run = UUID(); generation = run
-                   task?.cancel(); startWatch?.cancel()
-          +        if preparation?.track == track { dropPrepared() }
-                   phase = .resolving
-                   let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
-                   task = Task {
-          @@ -644,20 +657,22 @@ typealias MusicTrack = TVCore.MusicTrack
-               private func prepareNextIfDue() {
-                   guard phase == .playing, selection != nil, activeRepeat != .one,
-                         MusicPreparedSelection.isDue(position: position, duration: duration),
-          -              let next = upcoming, preparedFor != next.id else { return }
-          -        prepareTask?.cancel(); prepareTask = nil; prepared = nil
-          -        preparedFor = next.id
-          +              let next = upcoming, preparation?.track != next else { return }
-          +        dropPrepared()
-          +        let preferences = preferences
-          +        preparation = NextPreparation(track: next, preferences: preferences, lookup: nil)
-                   guard next.source == nil, !SleepTimer.shared.endsWithItem, MusicDownloadLibrary.shared.localSelection(for: next) == nil else { return }
-          -        let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = MusicStreamCache()
-          -        prepareTask = Task { [weak self] in
-          +        let resolver = MusicResolver(preferences: preferences), cache = MusicStreamCache()
-          +        preparation?.lookup = Task {
-                       let started = Date()
-          -            let selection = try? await resolver.select(next, preference: preference, cache: cache)
-          -            guard let self, !Task.isCancelled, self.preparedFor == next.id else { return }
-          -            self.prepareTask = nil
-          -            // Nothing found now: the song is searched for again when it starts, and fails or is skipped then as before.
-          -            guard let selection else { Diagnostics.shared.record(.info, "music", "next song not ready"); return }
-          -            self.prepared = MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
-          +            let selection = try? await resolver.select(next, preference: preferences.quality, cache: cache)
-          +            guard !Task.isCancelled else { return nil }
-          +            guard let selection else {
-          +                Diagnostics.shared.record(.info, "music", "next song not ready")
-          +                return nil
-          +            }
-                       Diagnostics.shared.record(.info, "music", String(format: "next song ready after %.1fs", Date().timeIntervalSince(started)))
-          +            return MusicPreparedSelection(trackID: next.id, selection: selection, cache: cache)
-                   }
-               }
-           
-          @@ -668,8 +683,8 @@ typealias MusicTrack = TVCore.MusicTrack
-               }
-           
-               private func dropPrepared() {
-          -        prepareTask?.cancel(); prepareTask = nil
-          -        prepared = nil; preparedFor = nil
-          +        preparation?.lookup?.cancel()
-          +        preparation = nil
-               }
-           
-               // MARK: - Playback
-          @@ -690,9 +705,6 @@ typealias MusicTrack = TVCore.MusicTrack
-                   let run = UUID(); generation = run
-                   cued = false
-                   task?.cancel(); startWatch?.cancel(); lyricsTask?.cancel(); lyricsScriptTask?.cancel()
-          -        // The channel found for this song while the last one ended, if it still holds (#834).
-          -        let ready = prepared.flatMap { $0.usable(for: track.id) ? $0 : nil }
-          -        dropPrepared()
-                   tearDownItem()
-                   selection = nil; attempts = []; failureDetail = nil; sourceStream = nil
-                   position = resumeAt ?? 0; duration = track.duration; seekingTo = nil
-          @@ -706,27 +718,39 @@ typealias MusicTrack = TVCore.MusicTrack
-                   phase = .resolving
-                   skipSettings = track.source.map { EpisodeSkipSettings.load(scope: $0.context.id, defaults: skipDefaults()) } ?? EpisodeSkipSettings()
-                   skipPass = EpisodeSkipPass()
-          -        if let source = track.source { loadSource(source, track: track, at: resumeAt, run: run); return }
-          -        let resolver = MusicResolver(preferences: preferences), preference = preferences.quality, cache = cache
-          +        if let source = track.source {
-          +            dropPrepared()
-          +            loadSource(source, track: track, at: resumeAt, run: run)
-          +            return
-          +        }
-                   // A downloaded song plays from its file, with no channel to find.
-                   if let saved = MusicDownloadLibrary.shared.localSelection(for: track) {
-          +            dropPrepared()
-                       Diagnostics.shared.record(.info, "music", "play downloaded \(saved.probe.format.label)")
-                       let length = saved.probe.duration ?? track.duration
-                       start(saved, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
-                       return
-                   }
-          -        if let ready {
-          -            Diagnostics.shared.record(.info, "music", "play prepared \(ready.selection.candidate.provider.rawValue) \(ready.selection.probe.format.label)")
-          -            self.cache = ready.cache
-          -            attempts = ready.selection.attempts
-          -            let length = ready.selection.probe.duration ?? track.duration
-          -            start(ready.selection, at: resumeAt.flatMap { seconds in length.map { seconds < $0 - 5 } == true ? seconds : nil }, run: run)
-          -            return
-          -        }
-          -        Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")
-          +        if preparation?.track != track || preparation?.preferences != preferences { dropPrepared() }
-          +        let preparation = preparation, cache = cache
-                   task = Task {
-          +            let ready = await preparation?.lookup?.value
-          +            // 旧查询在取消后仍可返回。只有当前歌曲能取用结果。
-          +            guard !Task.isCancelled, self.generation == run else { return }
-          +            self.preparation = nil
-          +            let preferences = self.preferences, preference = preferences.quality
-          +            let resolver = MusicResolver(preferences: preferences)
-                       do {
-          -                let selection = try await resolver.select(track, preference: preference, cache: cache)
-          +                let selection: MusicPlaybackSelection
-          +                if let ready, preparation?.preferences == preferences, ready.usable(for: track.id),
-          +                   resolver.candidates(for: ready.selection.track).contains(ready.selection.candidate) {
-          +                    Diagnostics.shared.record(.info, "music", "play prepared \(ready.selection.candidate.provider.rawValue) \(ready.selection.probe.format.label)")
-          +                    self.cache = ready.cache
-          +                    selection = ready.selection
-          +                } else {
-          +                    Diagnostics.shared.record(.info, "music", "play \(track.ids.keys.map(\.rawValue).sorted().joined(separator: "+")) preference=\(preference.rawValue)")
-          +                    selection = try await resolver.select(track, preference: preference, cache: cache, hedgeSlowLX: true)
-          +                }
-                           guard self.generation == run else { return }
-                           self.attempts = selection.attempts
-                           // A saved position only applies to a stream as long as the song, well before its end.
-          diff --git a/App/Store.swift b/App/Store.swift
-          index b71566d..d46480c 100644
-          --- a/App/Store.swift
-          +++ b/App/Store.swift
-          @@ -1,3 +1,7 @@
-          +// [INPUT]: TVCore 提供订阅、音源、播放会话所需的数据与服务。
-          +// [OUTPUT]: 向界面提供当前配置及各模块的可见状态。
-          +// [POS]: App 的状态入口，连接订阅配置与导航、播放模块。
-          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           import SwiftUI
-           import TVCore
-           
-          @@ -235,7 +239,13 @@ import TVCore
-               var hiddenSections: [AppSection] {
-                   // Cloud Files is part of Sources now: a signed-in drive's tile there opens its files. The section stays so saved
-                   // tab orders and launch pages still read; it is never listed.
-          -        var hidden: [AppSection] = extrasUnlocked ? [.files] : [.music, .files]
-          +        #if YINGXIA_MUSIC_SPEED_QA
-          +        // 独立测试版允许使用已启用的洛雪音乐源做对比。
-          +        let showsMusic = extrasUnlocked || lxSources.contains(where: \.enabled)
-          +        #else
-          +        let showsMusic = extrasUnlocked
-          +        #endif
-          +        var hidden: [AppSection] = showsMusic ? [.files] : [.music, .files]
-                   if MangaStore.shared.repositories.isEmpty { hidden.append(.manga) }
-                   if NovelStore.shared.lists.isEmpty { hidden.append(.novels) }
-                   return hidden
-          diff --git a/Docs/DEVELOPMENT.md b/Docs/DEVELOPMENT.md
-          index b7b56f1..cfa5e34 100644
-          --- a/Docs/DEVELOPMENT.md
-          +++ b/Docs/DEVELOPMENT.md
-          @@ -345,6 +345,7 @@ Music searches four catalogs (QQ Music, NetEase Cloud Music, Migu and Kuwo) and
-           - **Channels.** A catalog plus a resolver is a channel. `MusicResolver.order` tries the primaries first (Migu through Migu's own servers, Kuwo through Nianxin, QQ through VKeys, NetEase through GD Studio), then the fallbacks (Kuwo through Xinghai, NetEase through Nianxin, QQ through HYW, NetEase through Xinghai). At most two resolve at once, within 15 seconds per song. When every channel fails, the song is looked up in the catalogs it was not found in. Addresses are reused only within one playback.
-           - **Service limits.** GD Studio allows 50 requests per 5 minutes, is for personal non-commercial use, and asks to be credited; Xinghai is held to 30 per 5 minutes. The player credits both. `MusicSourceHealth` keeps these budgets and cools a failing service down (1 minute, doubling up to 30; 10 minutes after upstream risk control). HYW stays off until the user enters its key in Music settings; the key is never committed or logged.
-           - **Matching.** Results merge across catalogs by title, artists and duration. Version tags (live, instrumental, remix, cover, re-recorded, acoustic, demo, and other versions such as a Cantonese one) keep different recordings apart. A query that names one song, with or without its artist, plays it directly only when the original is unambiguous.
-          +- **Starting a song.** A listener who advances to the prepared track can use its current lookup if the track and music preferences still match. When no prepared result is usable, a foreground lossless lookup can give one eligible LX source a head start while the first one is pending. A fallback can win early only after its full-length lossless audio passes the existing probe. Background preparation uses the ordinary lookup.
-           - **Quality is measured, not trusted.** `MusicProber` reads at most 256 KiB by Range, parses the header (FLAC STREAMINFO, MP3/ADTS, MP4) and asks the platform decoder when the header leaves something open. Extensions, Content-Type and providers' quality labels are never evidence: CDNs sent FLAC as `audio/x-ogg` or `audio/mpeg`, a request for high quality returned 48 kbps AAC, and an old VKeys endpoint returned 60-second previews. A stream clearly shorter than the recording (beyond max(3 s, 2%)) is a preview and is rejected; with either length unknown it stays unknown. "Lossless first" (the default) plays the first complete, playable lossless stream, else the best lossy one, marked; "Lossless only" fails with a clear message instead.
-           - **Player.** Albums and playlists, a queue with shuffle, repeat, Play Next and Add to Up Next, synced lyrics with translation, Recently Played and Continue Playing. Unplayable songs are skipped while a queue plays. iPhone and iPad publish Now Playing for the Lock Screen and Control Center (`MusicRemoteControl`). The Mac has a floating bar on every page and a full-window Now Playing; Apple TV has a full-screen player and a now-playing card atop the sidebar (tvOS 27; a sidebar item before that).
-           - **QQ keyword search** uses the mobile method (`DoSearchForQQMusicMobile`), which still returns code 2001 at times; the other catalogs then carry the results.
-          diff --git a/Sources/TVCore/MusicLXSources.swift b/Sources/TVCore/MusicLXSources.swift
-          index 37447f4..8cb82d9 100644
-          --- a/Sources/TVCore/MusicLXSources.swift
-          +++ b/Sources/TVCore/MusicLXSources.swift
-          @@ -1,3 +1,8 @@
-          +// [INPUT]: 订阅源脚本、QuickJS 会话与音乐通道健康记录。
-          +// [OUTPUT]: 导入洛雪音源，并为指定歌曲解析播放地址。
-          +// [POS]: 同一目录的音源共享通道预算，各脚本保留自己的运行时。
-          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
-          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           import Foundation
-           
-           /// LX Music (洛雪音乐) custom sources: scripts a listener imports that turn a catalog song ID into an
-          @@ -290,6 +295,8 @@ public actor LXSourceRuntime {
-               public static let shared = LXSourceRuntime()
-               private var sessions: [String: ScriptSession] = [:]
-               private var recent: [String] = []
-          +    private var lookups: [String: Int] = [:]
-          +    private var speculative: Set<String> = []
-               static let maximumSessions = 3
-               /// A lookup's share of the resolver's eight seconds per channel.
-               static let lookupSeconds: Double = 7.5
-          @@ -314,7 +321,24 @@ public actor LXSourceRuntime {
-               }
-           
-               /// The address `source` gives for one song.
-          -    func musicURL(_ source: LXSource, library: LXSourceLibrary, key: String, quality: String, musicInfo: [String: JSONValue]) async throws -> URL {
-          +    func musicURL(_ source: LXSource, library: LXSourceLibrary, key: String, quality: String, musicInfo: [String: JSONValue],
-          +                  idleOnly: Bool = false, admit: (@Sendable () async throws -> Void)? = nil) async throws -> URL {
-          +        // 每个备用查询占用一个空闲脚本。随后到达的查询等待释放，避免同时启动同一脚本。
-          +        if idleOnly {
-          +            guard lookups[source.id] == nil else { throw LXLookupBusy() }
-          +            speculative.insert(source.id)
-          +        } else {
-          +            while speculative.contains(source.id) { try await Task.sleep(for: .milliseconds(25)) }
-          +        }
-          +        lookups[source.id, default: 0] += 1
-          +        defer {
-          +            let left = (lookups[source.id] ?? 1) - 1
-          +            lookups[source.id] = left > 0 ? left : nil
-          +            if idleOnly { speculative.remove(source.id) }
-          +        }
-          +        try Task.checkCancellation()
-          +        try await admit?()
-          +        try Task.checkCancellation()
-                   let session: ScriptSession
-                   if let running = sessions[source.id] {
-                       session = running
-          @@ -327,6 +351,7 @@ public actor LXSourceRuntime {
-                   let input: JSONValue = .object(["source": .string(key), "quality": .string(quality), "musicInfo": .object(musicInfo)])
-                   let json = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
-                   let envelope = await session.evaluate("__lx.musicUrl(\(json))", within: Self.lookupSeconds)
-          +        try Task.checkCancellation()
-                   if let address = envelope["value"]?["url"]?.string, let url = URL(string: address), url.host() != nil { return url }
-                   // The script's own message can hold its API's address or key, so it is not passed on.
-                   if envelope["error"]?.string?.contains("interrupted") == true { throw MusicProviderError.timeout }
-          @@ -345,6 +370,8 @@ public actor LXSourceRuntime {
-               }
-           }
-           
-          +private struct LXLookupBusy: Error {}
-          +
-           /// The enabled LX sources as one channel: each source that covers the catalog is asked in turn.
-           public struct LXMusicProvider: MusicStreamAlternatives {
-               public let id = MusicProviderID.lx
-          @@ -377,25 +404,158 @@ public struct LXMusicProvider: MusicStreamAlternatives {
-                   for source in await ordered(for: platform) where !skipping.contains(Self.upstream(source)) {
-                       guard let declared = source.sources[key],
-                             let tier = LXSourceKey.quality(from: declared, for: quality) else { continue }
-          -            try Task.checkCancellation()
-          -            try await health.admit("lx")
-          -            let healthKey = Self.healthKey(source, platform), started = Date()
-                       do {
-          -                let url = try await runtime.musicURL(source, library: library, key: key, quality: tier, musicInfo: info)
-          -                await health.record(healthKey, error: nil)
-          -                return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: Self.upstream(source))
-          +                return try await address(source, platform: platform, key: key, tier: tier, info: info)
-                       } catch {
-                           failure = MusicProviderError(error)
-          -                // The channel's time ran out while this source was still thinking: that is this source's timeout, and the
-          -                // sources after it never got a turn.
-          -                let slow = failure == .cancelled && Date().timeIntervalSince(started) >= Self.slowAnswer
-          -                await health.record(healthKey, error: slow ? .timeout : failure)
-          +                if case .rateLimited = failure { throw failure }
-                           if failure == .cancelled { throw failure }
-                       }
-                   }
-                   throw failure
-               }
-           
-          +    private func address(_ source: LXSource, platform: MusicPlatform, key: String, tier: String, info: [String: JSONValue],
-          +                         idleOnly: Bool = false, race: Bool = false) async throws -> ResolvedMusicStream {
-          +        let healthKey = Self.healthKey(source, platform), started = Date()
-          +        do {
-          +            let url = try await runtime.musicURL(source, library: library, key: key, quality: tier, musicInfo: info,
-          +                                                 idleOnly: idleOnly) { try await health.admit("lx") }
-          +            await health.record(healthKey, error: nil)
-          +            return ResolvedMusicStream(url: url, claimedQuality: tier, upstream: Self.upstream(source))
-          +        } catch let busy as LXLookupBusy {
-          +            throw busy
-          +        } catch {
-          +            let failure = MusicProviderError(error)
-          +            if case .rateLimited = failure { throw failure }
-          +            // 竞速取消不计失败。顺序查询保留通道耗尽预算时对慢音源的记录。
-          +            let slow = !race && failure == .cancelled && Date().timeIntervalSince(started) >= Self.slowAnswer
-          +            await health.record(healthKey, error: slow ? .timeout : failure)
-          +            throw failure
-          +        }
-          +    }
-          +
-          +    private struct PlaybackLookup: Sendable {
-          +        let platform: MusicPlatform
-          +        let key: String
-          +        let info: [String: JSONValue]
-          +        var deadline: Date
-          +        let verify: @Sendable (ResolvedMusicStream) async throws -> MusicProbeResult
-          +    }
-          +
-          +    private struct SourceTier: Sendable {
-          +        let source: LXSource
-          +        let tier: String
-          +        var declaresLossless: Bool { tier == "flac" || tier == "flac24bit" }
-          +    }
-          +
-          +    private enum PlaybackReply: Sendable {
-          +        case playable(MusicStreamCache.Entry)
-          +        case failed(MusicProviderError, hasAddress: Bool)
-          +    }
-          +
-          +    private enum PlaybackEvent: Sendable {
-          +        case delayElapsed
-          +        case reply(Int, PlaybackReply?)
-          +    }
-          +
-          +    /// 同一目录下，首个无损音源响应慢时，只提前尝试一个无损备用音源。验证结果决定是否播放。
-          +    func resolveForForegroundPlayback(_ songID: String, platform: MusicPlatform, track: MusicTrack, deadline: Date,
-          +                                      verify: @escaping @Sendable (ResolvedMusicStream) async throws -> MusicProbeResult) async throws -> MusicStreamCache.Entry? {
-          +        let key = LXSourceKey.key(platform)
-          +        let options = await ordered(for: platform).compactMap { source -> SourceTier? in
-          +            guard let declared = source.sources[key], let tier = LXSourceKey.quality(from: declared, for: .lossless) else { return nil }
-          +            return SourceTier(source: source, tier: tier)
-          +        }
-          +        guard options.count >= 2, options[0].declaresLossless, options[1].declaresLossless,
-          +              options[0].source.id != options[1].source.id,
-          +              !(await health.failing(Self.healthKey(options[0].source, platform))),
-          +              !(await health.failing(Self.healthKey(options[1].source, platform))) else { return nil }
-          +        let lookup = PlaybackLookup(platform: platform, key: key,
-          +                                    info: LXSourceKey.musicInfo(songID: songID, platform: platform, track: track), deadline: deadline, verify: verify)
-          +        let initialAddressDeadline = min(deadline, Date().addingTimeInterval(8))
-          +        let firstTwo = await firstPlaybackReplies(options[0], fallback: options[1], lookup: lookup)
-          +        var failure = MusicProviderError.noResource
-          +        var unplayable: MusicProviderError?
-          +        for (index, option) in options.enumerated() {
-          +            try Task.checkCancellation()
-          +            // 备用源优先验证成功时，保留其结果，不再等第一个源。
-          +            if index == 0, firstTwo[0] == nil, case .playable(let verified)? = firstTwo[1] { return verified }
-          +            let reply: PlaybackReply?
-          +            if let early = firstTwo[index] { reply = early }
-          +            else {
-          +                var sequential = lookup
-          +                if unplayable == nil { sequential.deadline = initialAddressDeadline }
-          +                reply = await playbackReply(option, lookup: sequential)
-          +            }
-          +            guard let reply else { continue }
-          +            switch reply {
-          +            case .playable(let verified): return verified
-          +            case .failed(let error, let hasAddress):
-          +                if hasAddress { unplayable = error }
-          +                else { failure = error }
-          +                if error == .cancelled { throw error }
-          +                if case .rateLimited = error { throw unplayable ?? error }
-          +            }
-          +        }
-          +        throw unplayable ?? failure
-          +    }
-          +
-          +    private static let foregroundFallbackDelay: Duration = .milliseconds(1_250)
-          +
-          +    private func firstPlaybackReplies(_ first: SourceTier, fallback: SourceTier, lookup: PlaybackLookup) async -> [Int: PlaybackReply] {
-          +        await withTaskGroup(of: PlaybackEvent.self) { group in
-          +            group.addTask { .reply(0, await playbackReply(first, lookup: lookup, racing: true)) }
-          +            group.addTask {
-          +                try? await Task.sleep(for: Self.foregroundFallbackDelay)
-          +                return .delayElapsed
-          +            }
-          +            var replies: [Int: PlaybackReply] = [:]
-          +            var startedFallback = false
-          +            for await event in group {
-          +                guard !Task.isCancelled else { group.cancelAll(); break }
-          +                switch event {
-          +                case .delayElapsed:
-          +                    guard lookup.deadline.timeIntervalSinceNow > 1 else { continue }
-          +                    startedFallback = true
-          +                    group.addTask { .reply(1, await playbackReply(fallback, lookup: lookup, idleOnly: true, racing: true)) }
-          +                case .reply(let index, let reply):
-          +                    if index == 0 {
-          +                        if case .playable(let verified)? = reply,
-          +                           !startedFallback || (verified.probe.format.isLossless && verified.probe.completeness == .complete) {
-          +                            group.cancelAll()
-          +                            return [0: .playable(verified)]
-          +                        }
-          +                        if !startedFallback { group.cancelAll(); return [0: reply].compactMapValues { $0 } }
-          +                    } else if case .playable(let verified)? = reply,
-          +                              verified.probe.format.isLossless, verified.probe.completeness == .complete {
-          +                        group.cancelAll()
-          +                        return [1: .playable(verified)]
-          +                    }
-          +                    replies[index] = reply
-          +                }
-          +            }
-          +            return replies
-          +        }
-          +    }
-          +
-          +    private func playbackReply(_ option: SourceTier, lookup: PlaybackLookup, idleOnly: Bool = false, racing: Bool = false) async -> PlaybackReply? {
-          +        var hasAddress = false
-          +        do {
-          +            let stream = try await MusicHTTP.withTimeout(min(8, lookup.deadline.timeIntervalSinceNow)) {
-          +                try await address(option.source, platform: lookup.platform, key: lookup.key, tier: option.tier, info: lookup.info,
-          +                                  idleOnly: idleOnly, race: racing)
-          +            }
-          +            hasAddress = true
-          +            let probe = try await lookup.verify(stream)
-          +            return .playable(.init(stream: stream, probe: probe))
-          +        } catch is LXLookupBusy {
-          +            return nil
-          +        } catch {
-          +            return .failed(MusicProviderError(error), hasAddress: hasAddress)
-          +        }
-          +    }
-          +
-               public static func upstream(_ source: LXSource) -> String { "lx:" + source.info.name }
-           
-               /// One source's own record for one catalog, so a source that keeps failing or timing out is asked after the others
-          diff --git a/Sources/TVCore/MusicResolution.swift b/Sources/TVCore/MusicResolution.swift
-          index 0992b9b..5d1d41c 100644
-          --- a/Sources/TVCore/MusicResolution.swift
-          +++ b/Sources/TVCore/MusicResolution.swift
-          @@ -1,3 +1,8 @@
-          +// [INPUT]: 音乐通道、候选音源、探测结果和通道健康记录。
-          +// [OUTPUT]: 按播放偏好选出可播放的音源，并保留后备通道。
-          +// [POS]: TVCore 在播放器与上游音源之间执行音质校验和回退。
-          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
-          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           import AVFoundation
-           import Foundation
-           
-          @@ -227,7 +232,7 @@ public enum AVFoundationMusicInspector {
-           /// Addresses resolved during one playback, so switching channels or recovering reuses them. A new
-           /// song starts a new cache: an address whose lifetime is unknown is resolved again next time.
-           public actor MusicStreamCache {
-          -    struct Entry { var stream: ResolvedMusicStream; var probe: MusicProbeResult }
-          +    struct Entry: Sendable { var stream: ResolvedMusicStream; var probe: MusicProbeResult }
-               private var entries: [String: Entry] = [:]
-               public init() {}
-               func get(_ id: String, now: Date = Date()) -> Entry? {
-          @@ -339,7 +344,7 @@ public struct MusicResolver: Sendable {
-               }
-           
-               public func select(_ track: MusicTrack, preference: MusicQualityPreference, excluding: Set<String> = [],
-          -                       cache: MusicStreamCache = MusicStreamCache()) async throws -> MusicPlaybackSelection {
-          +                       cache: MusicStreamCache = MusicStreamCache(), hedgeSlowLX: Bool = false) async throws -> MusicPlaybackSelection {
-                   let deadline = Date().addingTimeInterval(budget)
-                   let quality = preference.requested
-                   var (queue, cooling) = await pending(for: track, asked: excluding)
-          @@ -384,7 +389,10 @@ public struct MusicResolver: Sendable {
-                       let asking = current
-                       let winner: Found? = await withTaskGroup(of: (MusicCandidate, Result<(ResolvedMusicStream, MusicProbeResult), MusicProviderError>, Double).self) { group in
-                           for candidate in wave {
-          -                    group.addTask { await self.attempt(candidate, track: asking, quality: quality, timeout: remaining, cache: cache) }
-          +                    group.addTask {
-          +                        await self.attempt(candidate, track: asking, quality: quality, timeout: remaining, cache: cache,
-          +                                           hedgeSlowLX: hedgeSlowLX && wave.count == 1)
-          +                    }
-                           }
-                           for await (candidate, result, seconds) in group {
-                               switch result {
-          @@ -538,7 +546,7 @@ public struct MusicResolver: Sendable {
-               }
-           
-               private func attempt(_ candidate: MusicCandidate, track: MusicTrack, quality: MusicAudioQuality, timeout: TimeInterval,
-          -                         cache: MusicStreamCache) async
-          +                         cache: MusicStreamCache, hedgeSlowLX: Bool = false) async
-                   -> (MusicCandidate, Result<(ResolvedMusicStream, MusicProbeResult), MusicProviderError>, Double) {
-                   let start = Date()
-                   // Each quality gets its own address: a lossless resolution is no stand-in for a 128 kbps request.
-          @@ -548,31 +556,46 @@ public struct MusicResolver: Sendable {
-                   do {
-                       guard let provider = providers[candidate.provider] else { throw MusicProviderError.authRequired }
-                       let deadline = start.addingTimeInterval(timeout)
-          -            var stream = try await MusicHTTP.withTimeout(min(8, timeout)) {
-          -                try await provider.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality)
-          +            let checked: MusicStreamCache.Entry?
-          +            if hedgeSlowLX, quality == .lossless, let lx = provider as? LXMusicProvider {
-          +                checked = try await lx.resolveForForegroundPlayback(candidate.songID, platform: candidate.platform, track: track,
-          +                                                                    deadline: deadline) { stream in
-          +                    await health.record(key, error: nil)
-          +                    return try await playable(stream, track: track)
-          +                }
-          +            } else {
-          +                checked = nil
-                       }
-          -            await health.record(key, error: nil)
-          +            var stream: ResolvedMusicStream
-                       var probe: MusicProbeResult
-          -            // An address that doesn't play is the source's, not the channel's: a channel of several sources (LX
-          -            // Music) is asked again without it. A song only LX sources find (Jay Chou's, which NetEase, Kuwo and
-          -            // Migu don't carry) otherwise failed whenever the first source's server was down or gave a preview.
-          -            var skipped: Set<String> = []
-          -            while true {
-          -                do {
-          -                    probe = try await playable(stream, track: track)
-          -                    break
-          -                } catch {
-          -                    let failure = MusicProviderError(error)
-          -                    guard let alternatives = provider as? any MusicStreamAlternatives, let upstream = stream.upstream,
-          -                          failure != .cancelled, deadline.timeIntervalSinceNow > 1 else { throw failure }
-          -                    skipped.insert(upstream)
-          -                    Diagnostics.shared.record(.info, "music", "\(candidate.provider.rawValue) \(candidate.platform.rawValue) \(upstream) unplayable: \(failure.detail)")
-          -                    let left = deadline.timeIntervalSinceNow, tried = skipped
-          -                    // No source left, or none answers: the address that didn't play is the reason.
-          -                    guard let next = try? await MusicHTTP.withTimeout(min(8, left), {
-          -                        try await alternatives.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality, skipping: tried)
-          -                    }) else { throw failure }
-          -                    stream = next
-          +            if let checked {
-          +                stream = checked.stream; probe = checked.probe
-          +            } else {
-          +                stream = try await MusicHTTP.withTimeout(min(8, timeout)) {
-          +                    try await provider.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality)
-          +                }
-          +                await health.record(key, error: nil)
-          +                // An address that doesn't play is the source's, not the channel's: a channel of several sources (LX
-          +                // Music) is asked again without it. A song only LX sources find (Jay Chou's, which NetEase, Kuwo and
-          +                // Migu don't carry) otherwise failed whenever the first source's server was down or gave a preview.
-          +                var skipped: Set<String> = []
-          +                while true {
-          +                    do {
-          +                        probe = try await playable(stream, track: track)
-          +                        break
-          +                    } catch {
-          +                        let failure = MusicProviderError(error)
-          +                        guard let alternatives = provider as? any MusicStreamAlternatives, let upstream = stream.upstream,
-          +                              failure != .cancelled, deadline.timeIntervalSinceNow > 1 else { throw failure }
-          +                        skipped.insert(upstream)
-          +                        Diagnostics.shared.record(.info, "music", "\(candidate.provider.rawValue) \(candidate.platform.rawValue) \(upstream) unplayable: \(failure.detail)")
-          +                        let left = deadline.timeIntervalSinceNow, tried = skipped
-          +                        // No source left, or none answers: the address that didn't play is the reason.
-          +                        guard let next = try? await MusicHTTP.withTimeout(min(8, left), {
-          +                            try await alternatives.resolve(candidate.songID, platform: candidate.platform, track: track, quality: quality, skipping: tried)
-          +                        }) else { throw failure }
-          +                        stream = next
-          +                    }
-                           }
-                       }
-                       await cache.put(cacheKey, .init(stream: stream, probe: probe))
-          diff --git a/Tests/TVCoreTests/MusicLXSourcesTests.swift b/Tests/TVCoreTests/MusicLXSourcesTests.swift
-          index 33ff6c5..be1600b 100644
-          --- a/Tests/TVCoreTests/MusicLXSourcesTests.swift
-          +++ b/Tests/TVCoreTests/MusicLXSourcesTests.swift
-          @@ -1,3 +1,8 @@
-          +// [INPUT]: 受控洛雪音源脚本、QuickJS 运行时与测试用健康记录。
-          +// [OUTPUT]: 验证音源导入、解析顺序、质量筛选和脚本桥接。
-          +// [POS]: TVCore 测试套件覆盖洛雪音源的本地契约。
-          +// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
-          +// [PROTOCOL]: Update this header on change, then check AGENTS.md
-           import Foundation
-           import Security
-           import Testing
-          @@ -160,6 +165,53 @@ private func temporaryLibrary() throws -> (LXSourceLibrary, URL, UserDefaults) {
-               #expect(resolver.candidates(for: track).map { "\($0.provider.rawValue):\($0.platform.rawValue)" } == ["nianxin:kuwo", "vkeys:qq", "lx:qq", "lx:kuwo"])
-           }
-           
-          +private func foregroundLXScript(name: String, wait: Int) -> String {
-          +    """
-          +    /*! @name \(name)
-          +     */
-          +    const { on, send } = globalThis.lx;
-          +    on('request', async () => {
-          +      await new Promise(resolve => setTimeout(resolve, \(wait)));
-          +      return 'https://audio.example/\(name)';
-          +    });
-          +    send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } });
-          +    """
-          +}
-          +
-          +@Test(arguments: [true, false]) func lxForegroundFallbackMustVerifyLossless(fallbackIsLossless: Bool) async throws {
-          +    let (library, folder, _) = try temporaryLibrary()
-          +    defer { try? FileManager.default.removeItem(at: folder) }
-          +    let runtime = LXSourceRuntime(), health = MusicHealth(file: nil)
-          +    let first = try await library.add(script: foregroundLXScript(name: "first", wait: 3_500), origin: nil, runtime: runtime)
-          +    let fallback = try await library.add(script: foregroundLXScript(name: "fallback", wait: 0), origin: nil, runtime: runtime)
-          +    if fallbackIsLossless { await runtime.close(fallback.id) }
-          +    let provider = try #require(LXMusicProvider(sources: [first, fallback], library: library, runtime: runtime, health: health))
-          +    let track = MusicTrack(platform: .qq, songID: "q", title: "t", artists: ["a"], duration: 120)
-          +    let checked = try await provider.resolveForForegroundPlayback("q", platform: .qq, track: track, deadline: Date().addingTimeInterval(10)) { stream in
-          +        let codec: MusicCodec = stream.upstream == "lx:fallback" && !fallbackIsLossless ? .mp3 : .flac
-          +        return MusicProbeResult(format: MusicAudioFormat(codec: codec), duration: 120, completeness: .complete, evidence: [.header])
-          +    }
-          +    #expect(checked?.stream.upstream == (fallbackIsLossless ? "lx:fallback" : "lx:first"))
-          +    #expect(checked?.probe.format.isLossless == true)
-          +    #expect(await health.remaining("lx") == 58)
-          +    #expect(await health.failing(LXMusicProvider.healthKey(first, .qq)) == false)
-          +}
-          +
-          +@Test func lxFastForegroundSoundUsesOneRequest() async throws {
-          +    let (library, folder, _) = try temporaryLibrary()
-          +    defer { try? FileManager.default.removeItem(at: folder) }
-          +    let runtime = LXSourceRuntime(), health = MusicHealth(file: nil)
-          +    let first = try await library.add(script: foregroundLXScript(name: "first", wait: 0), origin: nil, runtime: runtime)
-          +    let fallback = try await library.add(script: foregroundLXScript(name: "fallback", wait: 0), origin: nil, runtime: runtime)
-          +    let provider = try #require(LXMusicProvider(sources: [first, fallback], library: library, runtime: runtime, health: health))
-          +    let track = MusicTrack(platform: .qq, songID: "q", title: "t", artists: ["a"], duration: 120)
-          +    let checked = try await provider.resolveForForegroundPlayback("q", platform: .qq, track: track, deadline: Date().addingTimeInterval(10)) { _ in
-          +        MusicProbeResult(format: MusicAudioFormat(codec: .flac), duration: 120, completeness: .complete, evidence: [.header])
-          +    }
-          +    #expect(checked?.stream.upstream == "lx:first")
-          +    #expect(await health.remaining("lx") == 59)
-          +}
-          +
-           @Test func rsaWithoutPaddingMatchesNode() throws {
-               let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 1024]
-               let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
-          YINGXIA_QA_PATCH_EOF
+          python3 - "$patch" <<'YINGXIA_QA_PATCH_PY'
+          from base64 import b64decode
+          from pathlib import Path
+          import sys
+          from zlib import decompress
+          Path(sys.argv[1]).write_bytes(decompress(b64decode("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")))
+          YINGXIA_QA_PATCH_PY
           printf '%s  %s\n' "$PATCH_SHA256" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
           git apply --index "$patch"
@@ -861,7 +245,7 @@ jobs:
           xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS -configuration Debug \
             -destination 'generic/platform=iOS' -derivedDataPath build/QA-ios -jobs 2 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= ICLOUD_ENTITLEMENTS= \
-            YINGXIA_APP_ID="$QA_APP_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG YINGXIA_MUSIC_SPEED_QA' 2>&1 | tee build/qa-ios-build.log
+            YINGXIA_APP_ID="$QA_APP_ID" CURRENT_PROJECT_VERSION=82 SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG YINGXIA_MUSIC_SPEED_QA' 2>&1 | tee build/qa-ios-build.log
 
       - name: Package the separate unsigned QA app
         run: |
@@ -874,6 +258,7 @@ jobs:
           test ! -e "$app/embedded.mobileprovision"
           version=$(plutil -extract CFBundleShortVersionString raw "$plist")
           build=$(plutil -extract CFBundleVersion raw "$plist")
+          test "$build" = "82"
           executable=$(plutil -extract CFBundleExecutable raw "$plist")
           test -x "$app/$executable"
           xcrun vtool -show-build "$app/$executable" | grep -E 'platform[[:space:]]+IOS$'
@@ -908,7 +293,7 @@ jobs:
           done
           test "$(plutil -extract CFBundleIdentifier raw "$staging_app/Info.plist")" = "$QA_APP_ID"
           cmp "$app/$executable" "$staging_app/$executable"
-          ipa=build/qa-ipa/Yingxia-Music-Speed-iPhone.ipa
+          ipa=build/qa-ipa/Yingxia-Music-Speed-2-iPhone.ipa
           ditto -c -k --keepParent "$stage/Payload" "$ipa"
           unzip -tq "$ipa"
           unzip -p "$ipa" "Payload/TVBox-iOS.app/$executable" | cmp "$app/$executable" -
@@ -924,9 +309,272 @@ jobs:
             printf '%s\n' 'This run builds the iOS app only. Full verification and physical-device interaction are separate.'
           } > build/qa-ipa/verification.txt
 
+      - name: Prepare a smaller transfer from the first QA package
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          script="$RUNNER_TEMP/ipa_delta.py"
+          baseline="$RUNNER_TEMP/baseline-manifest.json"
+          cat > "$script" <<'YINGXIA_IPA_DELTA_PY'
+          #!/usr/bin/env python3
+          # [INPUT]: 读取 IPA、基准清单与增量 ZIP。
+          # [OUTPUT]: 生成清单、增量 ZIP 或重建并验证 IPA。
+          # [POS]: iPhone QA 构建产物的独立传输工具。
+          # [PROTOCOL]: Update this header on change, then check AGENTS.md
+          
+          import argparse
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import stat
+          import tempfile
+          import zipfile
+          
+          
+          BLOCK_SIZE = 1024 * 1024
+          BASELINE_DIGEST = "baseline.sha256"
+          TARGET_MANIFEST = "target.json"
+          ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+          ENTRY_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)
+          
+          
+          def check(condition, message):
+              if not condition:
+                  raise ValueError(message)
+          
+          
+          def checksum(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          
+          def digest_entry(archive, entry):
+              digest = hashlib.sha256()
+              with archive.open(entry) as source:
+                  for block in iter(lambda: source.read(BLOCK_SIZE), b""):
+                      digest.update(block)
+              return digest.hexdigest()
+          
+          
+          def serialize(manifest):
+              return (json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+          
+          
+          def check_name(name):
+              parts = name.removesuffix("/").split("/")
+              check(bool(name) and "\\" not in name and "\0" not in name and all(part not in ("", ".", "..") for part in parts),
+                    f"unsafe ZIP path: {name!r}")
+          
+          
+          def entry_type(attrs):
+              return stat.S_IFMT(attrs >> 16)
+          
+          
+          def describe(archive, entry):
+              name = entry.filename
+              kind = entry_type(entry.external_attr)
+              check_name(name)
+              check(entry.create_system == 3 and kind in ENTRY_TYPES, f"missing or unsupported POSIX mode: {name}")
+              check(entry.compress_type in ZIP_METHODS, f"unsupported compression method: {name}")
+              check((kind == stat.S_IFDIR) == entry.is_dir(), f"inconsistent directory metadata: {name}")
+              check(not entry.is_dir() or entry.file_size == 0, f"nonempty directory entry: {name}")
+              return {"path": name, "attrs": entry.external_attr, "time": list(entry.date_time),
+                      "method": entry.compress_type, "size": entry.file_size, "sha256": digest_entry(archive, entry)}
+          
+          
+          def read_ipa(archive):
+              entries = [describe(archive, entry) for entry in archive.infolist()]
+              check(len({item["path"] for item in entries}) == len(entries), "duplicate file in IPA")
+              check(bool(entries), "empty IPA")
+              return {"version": 1, "entries": entries}
+          
+          
+          def load_manifest(data):
+              manifest = json.loads(data)
+              check(manifest.get("version") == 1, "unsupported manifest version")
+              entries = manifest["entries"]
+              check(bool(entries) and len({item["path"] for item in entries}) == len(entries), "empty or duplicate manifest entries")
+              for item in entries:
+                  check_name(item["path"])
+                  kind = entry_type(item["attrs"])
+                  check(kind in ENTRY_TYPES and (kind == stat.S_IFDIR) == item["path"].endswith("/"),
+                        f"invalid file type in manifest: {item['path']}")
+                  check(item["method"] in ZIP_METHODS and item["size"] >= 0 and re.fullmatch(r"[a-f0-9]{64}", item["sha256"]),
+                        f"invalid fingerprint in manifest: {item['path']}")
+              check(data == serialize(manifest), "manifest is not in canonical form")
+              return manifest
+          
+          
+          def assert_manifest(actual, expected):
+              verify_paths = [item["path"] for item in expected["entries"]]
+              check([item["path"] for item in actual["entries"]] == verify_paths, "IPA entry names or order do not match manifest")
+              for real, reference in zip(actual["entries"], expected["entries"]):
+                  check(real == reference, f"IPA entry does not match manifest: {reference['path']}")
+          
+          
+          def content_key(item):
+              return item["size"], item["sha256"]
+          
+          
+          def changed_entries(baseline, target):
+              old_contents = {item["path"]: content_key(item) for item in baseline["entries"]}
+              return {index: item for index, item in enumerate(target["entries"])
+                      if old_contents.get(item["path"]) != content_key(item)}
+          
+          
+          def delta_path(index):
+              return f"entry/{index}"
+          
+          
+          def output_info(item):
+              info = zipfile.ZipInfo(item["path"], tuple(item["time"]))
+              info.create_system = 3
+              info.external_attr = item["attrs"]
+              info.compress_type = item["method"]
+              info.file_size = item["size"]
+              return info
+          
+          
+          def copy_entry(source, name, destination, entry):
+              with source.open(name) as old, destination.open(entry, "w") as new:
+                  shutil.copyfileobj(old, new, BLOCK_SIZE)
+          
+          
+          def new_archive(path, write, verify=None):
+              check(not path.exists(), f"output already exists: {path}")
+              with tempfile.NamedTemporaryFile(prefix=".ipa-delta-", dir=path.parent, delete=False) as partial:
+                  pending = Path(partial.name)
+              try:
+                  with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                      write(archive)
+                  if verify:
+                      with zipfile.ZipFile(pending) as archive:
+                          assert_manifest(read_ipa(archive), verify)
+                  os.replace(pending, path)
+              finally:
+                  pending.unlink(missing_ok=True)
+          
+          
+          def make_manifest(ipa, output):
+              with zipfile.ZipFile(ipa) as archive:
+                  data = serialize(read_ipa(archive))
+              with output.open("xb") as destination:
+                  destination.write(data)
+              print(f"manifest SHA-256 {checksum(data)}")
+          
+          
+          def make_delta(baseline_file, expected_baseline, ipa, output):
+              baseline_data = baseline_file.read_bytes()
+              check(checksum(baseline_data) == expected_baseline, "baseline manifest SHA-256 mismatch")
+              baseline = load_manifest(baseline_data)
+              with zipfile.ZipFile(ipa) as source:
+                  target = read_ipa(source)
+                  target_data = serialize(target)
+                  changed = changed_entries(baseline, target)
+          
+                  def write(archive):
+                      archive.writestr(BASELINE_DIGEST, expected_baseline + "\n")
+                      archive.writestr(TARGET_MANIFEST, target_data)
+                      for index, item in changed.items():
+                          copy_entry(source, item["path"], archive, delta_path(index))
+          
+                  new_archive(output, write)
+              print(f"target manifest SHA-256 {checksum(target_data)}")
+              print(f"{len(changed)} changed entries, {output.stat().st_size} bytes")
+          
+          
+          def restore(baseline_ipa, delta, output, expected_target):
+              with zipfile.ZipFile(baseline_ipa) as source, zipfile.ZipFile(delta) as transfer:
+                  baseline = read_ipa(source)
+                  check(transfer.read(BASELINE_DIGEST) == (checksum(serialize(baseline)) + "\n").encode(),
+                        "baseline IPA does not match delta")
+                  target_data = transfer.read(TARGET_MANIFEST)
+                  if expected_target is not None:
+                      check(checksum(target_data) == expected_target, "target manifest SHA-256 mismatch")
+                  target = load_manifest(target_data)
+                  changed = changed_entries(baseline, target)
+                  expected_files = [BASELINE_DIGEST, TARGET_MANIFEST, *(delta_path(index) for index in changed)]
+                  check(transfer.namelist() == expected_files, "unexpected delta entries or order")
+          
+                  def write(archive):
+                      for index, item in enumerate(target["entries"]):
+                          if index in changed:
+                              copy_entry(transfer, delta_path(index), archive, output_info(item))
+                          else:
+                              copy_entry(source, item["path"], archive, output_info(item))
+          
+                  new_archive(output, write, target)
+              print(f"verified target manifest SHA-256 {checksum(target_data)}")
+              print(f"{len(target['entries'])} verified IPA entries, {output.stat().st_size} bytes")
+          
+          
+          def verify(ipa, manifest):
+              data = manifest.read_bytes()
+              expected = load_manifest(data)
+              with zipfile.ZipFile(ipa) as archive:
+                  assert_manifest(read_ipa(archive), expected)
+              print(f"verified target manifest SHA-256 {checksum(data)}")
+          
+          
+          def main():
+              parser = argparse.ArgumentParser(description="Transfer an unsigned IPA against a verified baseline.")
+              commands = parser.add_subparsers(dest="command", required=True)
+              command_args = {
+                  "manifest": (make_manifest, ("ipa", "manifest")),
+                  "delta": (make_delta, ("baseline_manifest", "baseline_sha256", "target_ipa", "delta")),
+                  "restore": (restore, ("baseline_ipa", "delta", "output_ipa")),
+                  "verify": (verify, ("ipa", "manifest")),
+              }
+              for name, (_, params) in command_args.items():
+                  subcommand = commands.add_parser(name)
+                  for param in params:
+                      subcommand.add_argument(param, type=str if param.endswith("_sha256") else Path)
+                  if name == "restore":
+                      subcommand.add_argument("--target-manifest-sha256")
+              args = parser.parse_args()
+              action, params = command_args[args.command]
+              values = [getattr(args, param) for param in params]
+              if args.command == "restore":
+                  values.append(args.target_manifest_sha256)
+              try:
+                  action(*values)
+              except (KeyError, OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+                  parser.exit(1, f"ipa_delta: {error}\n")
+          
+          
+          if __name__ == "__main__":
+              main()
+          YINGXIA_IPA_DELTA_PY
+          printf '%s  %s\n' '62d6436fb6fa6f271b19061bb9d8393d72f698b983cf9fd29152071b70dc5638' "$script" | shasum -a 256 -c -
+          python3 - "$baseline" <<'YINGXIA_IPA_BASELINE_PY'
+          from base64 import b64decode
+          from pathlib import Path
+          import sys
+          from zlib import decompress
+          Path(sys.argv[1]).write_bytes(decompress(b64decode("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")))
+          YINGXIA_IPA_BASELINE_PY
+          printf '%s  %s\n' '7b2e315f0c03a63e16b4d9766ae37fa182956ba9ac345e17c2131362102afa27' "$baseline" | shasum -a 256 -c -
+          delta="$RUNNER_TEMP/Yingxia-Music-Speed-2.delta.zip"
+          python3 "$script" delta "$baseline" '7b2e315f0c03a63e16b4d9766ae37fa182956ba9ac345e17c2131362102afa27' build/qa-ipa/Yingxia-Music-Speed-2-iPhone.ipa "$delta"
+          test "$(stat -f %z "$delta")" -lt "$(stat -f %z build/qa-ipa/Yingxia-Music-Speed-2-iPhone.ipa)"
+          mkdir -p build/qa-delta
+          mv "$delta" build/qa-delta/
+          cp build/qa-ipa/verification.txt build/qa-delta/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with:
+          name: yingxia-music-speed-v2-transfer
+          path: build/qa-delta/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-music-speed-unsigned-ios
+          name: yingxia-music-speed-v2-unsigned-ios
           path: build/qa-ipa/
           if-no-files-found: error
           compression-level: 0
@@ -935,7 +583,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
-          name: yingxia-music-speed-ios-build-log
+          name: yingxia-music-speed-v2-ios-build-log
           path: build/qa-ios-build.log
           if-no-files-found: ignore
           retention-days: 7
