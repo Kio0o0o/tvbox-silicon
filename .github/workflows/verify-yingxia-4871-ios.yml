@@ -1,65 +1,52 @@
-name: 'Build Yingxia Music Speed QA v4'
+name: 'Verify Yingxia music contribution'
 
 'on':
   push:
     branches: ['qa/yingxia-4871']
+    paths: ['.github/workflows/verify-yingxia-4871-ios.yml']
 
 permissions:
   contents: read
 
 jobs:
-  build-ios:
+  verify:
     if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 240
     concurrency:
-      group: yingxia-music-speed-ios-device
-      cancel-in-progress: true
+      group: yingxia-full-music-pr-verification
+      cancel-in-progress: false
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       JOBS: '2'
+      VERIFY_SLOTS: '1'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      QA_APP_ID: com.jo32.yingxia.ios.qamusicspeed
-      QA_DISPLAY_NAME: Yingxia Music QA
-      FORK_QA_BASE: e9f767d566225cb70f2d9a4270a1a413d1a66441
-      BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
-      PATCH_SHA256: '681da0527a762d639983c9f4030636300376624d566395d4c3c74739dfdccd86'
-      PATCHED_TREE_SHA: 'd3cc7d8e63b315bdb46af74e7dc5d2e49bbaf04b'
-      MEDIA_BUILDER_SHA256: 'b34f48cd811bbf0fb974ea25191351de27da42f3b599bfd1566e9fe99e4677d8'
+      SOURCE_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+      SOURCE_TREE: '5c15fd6ba86121128fd5fece0faf40e5d8ddcb74'
+      SOURCE_PARENT: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
+      CACHE_BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 64
+          ref: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Verify and apply the contribution patch
+      - name: Verify the exact contribution checkout
         run: |
           set -euo pipefail
-          workflow=.github/workflows/verify-yingxia-4871-ios.yml
-          git merge-base --is-ancestor "$FORK_QA_BASE" HEAD
-          test "$(git diff --name-only "$FORK_QA_BASE" HEAD)" = "$workflow"
-          if ! git cat-file -e "$BASE_SHA^{commit}"; then
-            git fetch --no-tags --depth=1 https://github.com/jo32/tvbox-silicon.git "$BASE_SHA"
-            test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
-          fi
-          git switch --detach "$BASE_SHA"
-          patch="$RUNNER_TEMP/yingxia-music-speed.patch"
-          python3 - "$patch" <<'YINGXIA_QA_PATCH_PY'
-          from base64 import b64decode
-          from pathlib import Path
-          import sys
-          from zlib import decompress
-          Path(sys.argv[1]).write_bytes(decompress(b64decode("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")))
-          YINGXIA_QA_PATCH_PY
-          printf '%s  %s\n' "$PATCH_SHA256" "$patch" | shasum -a 256 -c -
-          git apply --check "$patch"
-          git apply --index "$patch"
-          git diff --cached --check
-          test "$(git write-tree)" = "$PATCHED_TREE_SHA"
-          printf 'Source base: %s\nPatch SHA-256: %s\nPatched source tree: %s\n' \
-            "$BASE_SHA" "$PATCH_SHA256" "$PATCHED_TREE_SHA"
-          xcodebuild -version
-          df -h "$PWD"
+          mkdir -p build/full-verify
+          {
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+            test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+            git diff --exit-code
+            git diff --cached --exit-code
+            git log -1 --format='Source: %H%nTree: %T%nParent: %P%nSubject: %s'
+            printf 'Workflow: %s\n' "$GITHUB_SHA"
+            xcodebuild -version
+            df -h "$PWD"
+          } | tee build/full-verify/source.log
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -73,517 +60,137 @@ jobs:
       - name: Prepare compiler tools
         run: |
           set -euo pipefail
-          brew install autoconf make
-          printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          uv python install --managed-python 3.12
-          dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
+          {
+            brew install autoconf make
+            missing=()
+            command -v mvn >/dev/null || missing+=(maven)
+            command -v cmake >/dev/null || missing+=(cmake)
+            command -v nasm >/dev/null || missing+=(nasm)
+            command -v pkg-config >/dev/null || missing+=(pkgconf)
+            if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
+            printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+            uv python install --managed-python 3.12
+            dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
+            java -version
+            mvn --version
+          } 2>&1 | tee build/full-verify/tools.log
 
-      - name: Identify the iOS toolchain for the runtime cache
-        id: toolchain
+      - name: Compare native inputs against the V4 cache baseline
+        id: cache-baseline
         run: |
           set -euo pipefail
-          identity=$({ xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; sw_vers -productVersion; } | shasum -a 256 | cut -c1-16)
-          printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
+          {
+            identity=$({ xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; sw_vers -productVersion; } | shasum -a 256 | cut -c1-16)
+            printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
+            compatible=false
+            if ! git cat-file -e "$CACHE_BASE_SHA^{commit}" 2>/dev/null &&
+                ! git fetch --no-tags --depth=1 https://github.com/jo32/tvbox-silicon.git "$CACHE_BASE_SHA"; then
+              echo 'The pinned V4 baseline is unavailable. Build a fresh iOS runtime.'
+            elif git diff --quiet "$CACHE_BASE_SHA" "$SOURCE_SHA" -- \
+                Runtime/AppleRuntime Runtime/JavaHost Runtime/sandbox/spider.sb \
+                ':(exclude)Runtime/JavaHost/src/main/java/tvbox/runtime/CloudDriveBridge.java' \
+                ':(glob)Scripts/build-apple-*.sh' Scripts/build-java-host.sh \
+                Scripts/package-apple-runtime.sh Scripts/sync-apple-javahost.sh \
+                Scripts/check-apple-runtime.sh Scripts/check-java-host.sh Scripts/check-weak-imports.sh \
+                Scripts/test-apple-runtime-bridge.sh; then
+              # 只有 CloudDriveBridge.java 的私有 Java 实现有变化。后续从投稿提交重建 JavaHost。
+              # 旧工作树仅供 hashFiles 计算 V4 的原始缓存键。
+              git switch --detach "$CACHE_BASE_SHA"
+              test "$(git rev-parse HEAD)" = "$CACHE_BASE_SHA"
+              compatible=true
+            else
+              echo 'Native or Java binding inputs changed. Build a fresh iOS runtime.'
+            fi
+            printf 'compatible=%s\n' "$compatible" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee build/full-verify/cache-baseline.log
 
-      - name: Restore the iOS Java runtime cache
+      - name: Restore only the exact V4 iOS runtime cache
         id: ios-runtime
+        if: steps.cache-baseline.outputs.compatible == 'true'
+        continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/AppleRuntime/iphoneos
-          key: qa-ios-runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.identity }}-temurin19.0.2-7-${{ hashFiles('Scripts/build-java-host.sh', 'Scripts/build-apple-jvm.sh', 'Scripts/build-apple-libffi.sh', 'Scripts/build-apple-native-bindings.sh', 'Scripts/package-apple-runtime.sh', 'Scripts/sync-apple-javahost.sh', 'Runtime/AppleRuntime/**', 'Runtime/JavaHost/pom.xml', 'Runtime/JavaHost/src/**', 'Runtime/sandbox/spider.sb') }}
+          key: qa-ios-runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-baseline.outputs.identity }}-temurin19.0.2-7-${{ hashFiles('Scripts/build-java-host.sh', 'Scripts/build-apple-jvm.sh', 'Scripts/build-apple-libffi.sh', 'Scripts/build-apple-native-bindings.sh', 'Scripts/package-apple-runtime.sh', 'Scripts/sync-apple-javahost.sh', 'Runtime/AppleRuntime/**', 'Runtime/JavaHost/pom.xml', 'Runtime/JavaHost/src/**', 'Runtime/sandbox/spider.sb') }}
 
-      - name: Build the Java host tools
-        if: steps.ios-runtime.outputs.cache-hit != 'true'
+      - name: Return to the contribution and build all macOS hosts
         run: |
           set -euo pipefail
-          Scripts/build-java-host.sh
-
-      - name: Fetch the pinned OpenJDK revision
-        if: steps.ios-runtime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          revision=$(sed -n 's/^REVISION=//p' Scripts/build-apple-jvm.sh)
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          source=build/apple-runtime/openjdk-mobile
-          mkdir -p "$source"
-          git -C "$source" init -q
-          git -C "$source" remote add origin https://github.com/openjdk/mobile.git
-          git -C "$source" fetch --no-tags --depth=1 origin "$revision"
-          git -C "$source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
-
-      - name: Build and package the iOS Java runtime
-        if: steps.ios-runtime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          Scripts/package-apple-runtime.sh ios
-          test -f build/AppleRuntime/iphoneos/lib/libTVAppleRuntime.a
-          rm -rf build/apple-runtime build/JavaHost/jre
-          df -h "$PWD"
-
-      - name: Verify the prepared iOS Java runtime
-        run: |
-          set -euo pipefail
-          runtime=build/AppleRuntime/iphoneos
-          test -s "$runtime/lib/libTVAppleRuntime.a"
-          test -s "$runtime/include/jni.h"
-          test -s "$runtime/Resources/lib/lib/modules"
-          Scripts/check-apple-runtime.sh "$runtime"
-          Scripts/check-java-host.sh "$runtime/Resources/JavaHost/host.jar"
-
-      - name: Save the iOS Java runtime before compiling the app
-        if: steps.ios-runtime.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/AppleRuntime/iphoneos
-          key: ${{ steps.ios-runtime.outputs.cache-primary-key }}
-
-      - name: Build the iOS device media libraries
-        run: |
-          set -euo pipefail
-          media_builder="$RUNNER_TEMP/build-ios-device-media.py"
-          cat > "$media_builder" <<'YINGXIA_QA_MEDIA_EOF'
-          #!/usr/bin/env python3
-          # [INPUT]: 读取映匣 FFmpeg 与 LibASS 构建脚本的设备配方。
-          # [OUTPUT]: 生成或检查仅含 iOS 真机 ARM64 的 XCFramework。
-          # [POS]: Fork 的测试构建复用上游配方，使用独立缓存。
-          # [PROTOCOL]: Update this header on change, then check AGENTS.md
-          
-          import argparse
-          import os
-          from pathlib import Path
-          import plistlib
-          import subprocess
-          
-          
-          SLICE = "build_slice ios iphoneos aarch64 arm64-apple-ios17.0"
-          SIMULATOR_COMMENT = "# Reuse the production recipe for the isolated iOS Simulator QA build only.\n"
-          CACHE_SUFFIX = "-qa-ios-device"
-          RECIPES = (
-              ("Scripts/build-apple-ffmpeg.sh", "FFmpeg", "libFFmpeg.a", "include", "libavformat/avformat.h", "TVBOX_FFMPEG_CACHE"),
-              ("Scripts/build-apple-libass.sh", "LibASS", "libASS.a", "headers", "ass/ass.h", "TVBOX_LIBASS_CACHE"),
-          )
-          
-          
-          def device_recipe(script, framework, library, headers):
-              source = script.read_text()
-              prefix, found, _ = source.partition(SIMULATOR_COMMENT)
-              output = f'OUTPUT="$CACHE/$SIGNATURE/{framework}.xcframework"'
-              if not found or source.splitlines().count(SLICE) != 1 or prefix.count(output) != 1:
-                  raise SystemExit(f"Review device recipe anchors in {script}")
-          
-              prefix = prefix.replace(output, f'SIGNATURE="$SIGNATURE{CACHE_SUFFIX}"\n{output}', 1)
-              return prefix + f'''
-          {SLICE}
-          partial="$(mktemp -d "$CACHE/$SIGNATURE.partial.XXXXXX")"
-          xcodebuild -create-xcframework -library "$WORK/install-ios/{library}" \\
-            -headers "$WORK/install-ios/{headers}" -output "$partial/{framework}.xcframework"
-          mkdir -p "$(dirname "$OUTPUT")"
-          mv "$partial/{framework}.xcframework" "$OUTPUT"
-          rmdir "$partial"
-          link
-          '''
-          
-          
-          def verify_bundle(bundle, library, header):
-              with (bundle / "Info.plist").open("rb") as source:
-                  slices = plistlib.load(source)["AvailableLibraries"]
-              if len(slices) != 1:
-                  raise SystemExit(f"Expected one device library in {bundle}")
-              item = slices[0]
-              if (item.get("SupportedPlatform") != "ios" or item.get("SupportedPlatformVariant")
-                      or item.get("SupportedArchitectures") != ["arm64"] or item.get("LibraryPath") != library):
-                  raise SystemExit(f"Unexpected library slice in {bundle}: {item}")
-              directory = bundle / item["LibraryIdentifier"]
-              binary = directory / library
-              if not (directory / item["HeadersPath"] / header).is_file():
-                  raise SystemExit(f"Expected header {header} in {bundle}")
-              architectures = subprocess.check_output(["xcrun", "lipo", "-archs", str(binary)], text=True).split()
-              if architectures != ["arm64"]:
-                  raise SystemExit(f"Unexpected Mach-O architecture in {binary}: {architectures}")
-              print(f"Verified {bundle.stem}: iOS device arm64, {header}", flush=True)
-          
-          
-          def main():
-              parser = argparse.ArgumentParser(description="Build the upstream media recipes for an isolated iOS device build.")
-              parser.add_argument("root", type=Path, help="Yingxia checkout root")
-              mode = parser.add_mutually_exclusive_group()
-              mode.add_argument("--check-recipe", action="store_true", help="Check script anchors and Bash syntax without building")
-              mode.add_argument("--verify-only", action="store_true", help="Inspect the linked XCFrameworks without building")
-              args = parser.parse_args()
-              root = args.root.resolve()
-          
-              for path, framework, library, headers, header, cache in RECIPES:
-                  script = root / path
-                  bundle = root / "build" / framework / f"{framework}.xcframework"
-                  if not args.verify_only:
-                      command = device_recipe(script, framework, library, headers)
-                      if args.check_recipe:
-                          subprocess.run(["/bin/bash", "-n"], input=command, text=True, check=True)
-                          print(f"{framework}: exact device invocation and Bash syntax checked", flush=True)
-                          continue
-                      env = dict(os.environ, TVBOX_APPLE_PLATFORM="all")
-                      env.setdefault(cache, str(root / "build" / "qa-media-cache" / framework))
-                      subprocess.run(["/bin/bash", "-c", command, str(script)], env=env, check=True, cwd=root)
-                  verify_bundle(bundle, library, header)
-          
-          
-          if __name__ == "__main__":
-              main()
-          YINGXIA_QA_MEDIA_EOF
-          printf '%s  %s\n' "$MEDIA_BUILDER_SHA256" "$media_builder" | shasum -a 256 -c -
-          python3 "$media_builder" --check-recipe "$PWD"
-          python3 "$media_builder" "$PWD"
-          df -h "$PWD"
-
-      - name: Build the unsigned iOS device app
-        run: |
-          set -euo pipefail
-          test "$(git write-tree)" = "$PATCHED_TREE_SHA"
-          git diff --exit-code
-          xcodebuild -project TVBox.xcodeproj -scheme TVBox-iOS -configuration Debug \
-            -destination 'generic/platform=iOS' -derivedDataPath build/QA-ios -jobs 2 \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= ICLOUD_ENTITLEMENTS= \
-            YINGXIA_APP_ID="$QA_APP_ID" CURRENT_PROJECT_VERSION=84 SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG YINGXIA_MUSIC_SPEED_QA' 2>&1 | tee build/qa-ios-build.log
-
-      - name: Package the separate unsigned QA app
-        run: |
-          set -euo pipefail
-          app=build/QA-ios/Build/Products/Debug-iphoneos/TVBox-iOS.app
-          plist="$app/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "$QA_APP_ID"
-          widget_plist="$app/PlugIns/YingxiaWidgets.appex/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$widget_plist")" = "$QA_APP_ID.widgets"
-          test ! -e "$app/embedded.mobileprovision"
-          version=$(plutil -extract CFBundleShortVersionString raw "$plist")
-          build=$(plutil -extract CFBundleVersion raw "$plist")
-          test "$build" = "84"
-          executable=$(plutil -extract CFBundleExecutable raw "$plist")
-          test -x "$app/$executable"
-          xcrun vtool -show-build "$app/$executable" | grep -E 'platform[[:space:]]+IOS$'
-          Scripts/check-weak-imports.sh "$app/$executable"
-
-          stage="$RUNNER_TEMP/yingxia-qa"
-          staging_app="$stage/Payload/TVBox-iOS.app"
-          mkdir -p "$stage/Payload" build/qa-ipa
-          ditto "$app" "$staging_app"
-          # 试用版只测音乐。移除小组件和正式版的链接、文件关联。
-          rm -rf "$staging_app/PlugIns"
-          python3 - "$staging_app/Info.plist" "$QA_DISPLAY_NAME" <<'QA_PLIST_PY'
-          import pathlib
-          import plistlib
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          contents = plistlib.loads(path.read_bytes())
-          for key in ('CFBundleURLTypes', 'CFBundleDocumentTypes', 'UTImportedTypeDeclarations', 'YingxiaAppGroup'):
-              contents.pop(key, None)
-          contents['CFBundleDisplayName'] = sys.argv[2]
-          contents['CFBundleName'] = sys.argv[2]
-          path.write_bytes(plistlib.dumps(contents, fmt=plistlib.FMT_BINARY))
-          QA_PLIST_PY
-          for strings in "$staging_app"/*.lproj/InfoPlist.strings; do
-            test -f "$strings" || continue
-            plutil -convert binary1 "$strings"
-            plutil -replace CFBundleDisplayName -string "$QA_DISPLAY_NAME" "$strings"
-            plutil -replace CFBundleName -string "$QA_DISPLAY_NAME" "$strings"
-            test "$(plutil -extract CFBundleDisplayName raw "$strings")" = "$QA_DISPLAY_NAME"
-            test "$(plutil -extract CFBundleName raw "$strings")" = "$QA_DISPLAY_NAME"
-          done
-          test "$(plutil -extract CFBundleIdentifier raw "$staging_app/Info.plist")" = "$QA_APP_ID"
-          cmp "$app/$executable" "$staging_app/$executable"
-          ipa=build/qa-ipa/Yingxia-Music-Speed-4-iPhone.ipa
-          ditto -c -k --keepParent "$stage/Payload" "$ipa"
-          unzip -tq "$ipa"
-          unzip -p "$ipa" "Payload/TVBox-iOS.app/$executable" | cmp "$app/$executable" -
-          unzip -p "$ipa" Payload/TVBox-iOS.app/Info.plist | cmp "$staging_app/Info.plist" -
           {
-            printf 'Source base: %s\nPatch SHA-256: %s\nPatched source tree: %s\n' "$BASE_SHA" "$PATCH_SHA256" "$PATCHED_TREE_SHA"
-            printf 'Workflow commit: %s\nRun: %s/%s/actions/runs/%s\n' \
-              "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-            printf 'App: %s, %s, version %s (%s)\n' "$QA_DISPLAY_NAME" "$QA_APP_ID" "$version" "$build"
-            xcodebuild -version
-            shasum -a 256 "$app/$executable" "$ipa"
-            printf '%s\n' 'Unsigned Debug iOS device build. Widget, production URL handlers and mobile Python are omitted.'
-            printf '%s\n' 'This run builds the iOS app only. Full verification and physical-device interaction are separate.'
-          } > build/qa-ipa/verification.txt
+            git switch --detach "$SOURCE_SHA"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+            git diff --exit-code
+            git diff --cached --exit-code
+            Scripts/build-java-host.sh
+            Scripts/build-script-host.sh
+            Scripts/build-python-host.sh
+            test -x build/JavaHost/jre/bin/java
+            Scripts/check-java-host.sh build/JavaHost/host.jar
+          } 2>&1 | tee build/full-verify/macos-hosts.log
 
-      - name: Prepare a smaller transfer from the previous QA package
-        continue-on-error: true
+      - name: Build and verify the iOS and tvOS runtimes
+        env:
+          IOS_CACHE_HIT: ${{ steps.ios-runtime.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          script="$RUNNER_TEMP/ipa_delta.py"
-          baseline="$RUNNER_TEMP/baseline-manifest.json"
-          cat > "$script" <<'YINGXIA_IPA_DELTA_PY'
-          #!/usr/bin/env python3
-          # [INPUT]: 读取 IPA、基准清单与增量 ZIP。
-          # [OUTPUT]: 生成清单、增量 ZIP 或重建并验证 IPA。
-          # [POS]: iPhone QA 构建产物的独立传输工具。
-          # [PROTOCOL]: Update this header on change, then check AGENTS.md
-          
-          import argparse
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import shutil
-          import stat
-          import tempfile
-          import zipfile
-          
-          
-          BLOCK_SIZE = 1024 * 1024
-          BASELINE_DIGEST = "baseline.sha256"
-          TARGET_MANIFEST = "target.json"
-          ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-          ENTRY_TYPES = (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK)
-          
-          
-          def check(condition, message):
-              if not condition:
-                  raise ValueError(message)
-          
-          
-          def checksum(data):
-              return hashlib.sha256(data).hexdigest()
-          
-          
-          def digest_entry(archive, entry):
-              digest = hashlib.sha256()
-              with archive.open(entry) as source:
-                  for block in iter(lambda: source.read(BLOCK_SIZE), b""):
-                      digest.update(block)
-              return digest.hexdigest()
-          
-          
-          def serialize(manifest):
-              return (json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
-          
-          
-          def check_name(name):
-              parts = name.removesuffix("/").split("/")
-              check(bool(name) and "\\" not in name and "\0" not in name and all(part not in ("", ".", "..") for part in parts),
-                    f"unsafe ZIP path: {name!r}")
-          
-          
-          def entry_type(attrs):
-              return stat.S_IFMT(attrs >> 16)
-          
-          
-          def describe(archive, entry):
-              name = entry.filename
-              kind = entry_type(entry.external_attr)
-              check_name(name)
-              check(entry.create_system == 3 and kind in ENTRY_TYPES, f"missing or unsupported POSIX mode: {name}")
-              check(entry.compress_type in ZIP_METHODS, f"unsupported compression method: {name}")
-              check((kind == stat.S_IFDIR) == entry.is_dir(), f"inconsistent directory metadata: {name}")
-              check(not entry.is_dir() or entry.file_size == 0, f"nonempty directory entry: {name}")
-              return {"path": name, "attrs": entry.external_attr, "time": list(entry.date_time),
-                      "method": entry.compress_type, "size": entry.file_size, "sha256": digest_entry(archive, entry)}
-          
-          
-          def read_ipa(archive):
-              entries = [describe(archive, entry) for entry in archive.infolist()]
-              check(len({item["path"] for item in entries}) == len(entries), "duplicate file in IPA")
-              check(bool(entries), "empty IPA")
-              return {"version": 1, "entries": entries}
-          
-          
-          def load_manifest(data):
-              manifest = json.loads(data)
-              check(manifest.get("version") == 1, "unsupported manifest version")
-              entries = manifest["entries"]
-              check(bool(entries) and len({item["path"] for item in entries}) == len(entries), "empty or duplicate manifest entries")
-              for item in entries:
-                  check_name(item["path"])
-                  kind = entry_type(item["attrs"])
-                  check(kind in ENTRY_TYPES and (kind == stat.S_IFDIR) == item["path"].endswith("/"),
-                        f"invalid file type in manifest: {item['path']}")
-                  check(item["method"] in ZIP_METHODS and item["size"] >= 0 and re.fullmatch(r"[a-f0-9]{64}", item["sha256"]),
-                        f"invalid fingerprint in manifest: {item['path']}")
-              check(data == serialize(manifest), "manifest is not in canonical form")
-              return manifest
-          
-          
-          def assert_manifest(actual, expected):
-              verify_paths = [item["path"] for item in expected["entries"]]
-              check([item["path"] for item in actual["entries"]] == verify_paths, "IPA entry names or order do not match manifest")
-              for real, reference in zip(actual["entries"], expected["entries"]):
-                  check(real == reference, f"IPA entry does not match manifest: {reference['path']}")
-          
-          
-          def content_key(item):
-              return item["size"], item["sha256"]
-          
-          
-          def changed_entries(baseline, target):
-              old_contents = {item["path"]: content_key(item) for item in baseline["entries"]}
-              return {index: item for index, item in enumerate(target["entries"])
-                      if old_contents.get(item["path"]) != content_key(item)}
-          
-          
-          def delta_path(index):
-              return f"entry/{index}"
-          
-          
-          def output_info(item):
-              info = zipfile.ZipInfo(item["path"], tuple(item["time"]))
-              info.create_system = 3
-              info.external_attr = item["attrs"]
-              info.compress_type = item["method"]
-              info.file_size = item["size"]
-              return info
-          
-          
-          def copy_entry(source, name, destination, entry):
-              with source.open(name) as old, destination.open(entry, "w") as new:
-                  shutil.copyfileobj(old, new, BLOCK_SIZE)
-          
-          
-          def new_archive(path, write, verify=None):
-              check(not path.exists(), f"output already exists: {path}")
-              with tempfile.NamedTemporaryFile(prefix=".ipa-delta-", dir=path.parent, delete=False) as partial:
-                  pending = Path(partial.name)
-              try:
-                  with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                      write(archive)
-                  if verify:
-                      with zipfile.ZipFile(pending) as archive:
-                          assert_manifest(read_ipa(archive), verify)
-                  os.replace(pending, path)
-              finally:
-                  pending.unlink(missing_ok=True)
-          
-          
-          def make_manifest(ipa, output):
-              with zipfile.ZipFile(ipa) as archive:
-                  data = serialize(read_ipa(archive))
-              with output.open("xb") as destination:
-                  destination.write(data)
-              print(f"manifest SHA-256 {checksum(data)}")
-          
-          
-          def make_delta(baseline_file, expected_baseline, ipa, output):
-              baseline_data = baseline_file.read_bytes()
-              check(checksum(baseline_data) == expected_baseline, "baseline manifest SHA-256 mismatch")
-              baseline = load_manifest(baseline_data)
-              with zipfile.ZipFile(ipa) as source:
-                  target = read_ipa(source)
-                  target_data = serialize(target)
-                  changed = changed_entries(baseline, target)
-          
-                  def write(archive):
-                      archive.writestr(BASELINE_DIGEST, expected_baseline + "\n")
-                      archive.writestr(TARGET_MANIFEST, target_data)
-                      for index, item in changed.items():
-                          copy_entry(source, item["path"], archive, delta_path(index))
-          
-                  new_archive(output, write)
-              print(f"target manifest SHA-256 {checksum(target_data)}")
-              print(f"{len(changed)} changed entries, {output.stat().st_size} bytes")
-          
-          
-          def restore(baseline_ipa, delta, output, expected_target):
-              with zipfile.ZipFile(baseline_ipa) as source, zipfile.ZipFile(delta) as transfer:
-                  baseline = read_ipa(source)
-                  check(transfer.read(BASELINE_DIGEST) == (checksum(serialize(baseline)) + "\n").encode(),
-                        "baseline IPA does not match delta")
-                  target_data = transfer.read(TARGET_MANIFEST)
-                  if expected_target is not None:
-                      check(checksum(target_data) == expected_target, "target manifest SHA-256 mismatch")
-                  target = load_manifest(target_data)
-                  changed = changed_entries(baseline, target)
-                  expected_files = [BASELINE_DIGEST, TARGET_MANIFEST, *(delta_path(index) for index in changed)]
-                  check(transfer.namelist() == expected_files, "unexpected delta entries or order")
-          
-                  def write(archive):
-                      for index, item in enumerate(target["entries"]):
-                          if index in changed:
-                              copy_entry(transfer, delta_path(index), archive, output_info(item))
-                          else:
-                              copy_entry(source, item["path"], archive, output_info(item))
-          
-                  new_archive(output, write, target)
-              print(f"verified target manifest SHA-256 {checksum(target_data)}")
-              print(f"{len(target['entries'])} verified IPA entries, {output.stat().st_size} bytes")
-          
-          
-          def verify(ipa, manifest):
-              data = manifest.read_bytes()
-              expected = load_manifest(data)
-              with zipfile.ZipFile(ipa) as archive:
-                  assert_manifest(read_ipa(archive), expected)
-              print(f"verified target manifest SHA-256 {checksum(data)}")
-          
-          
-          def main():
-              parser = argparse.ArgumentParser(description="Transfer an unsigned IPA against a verified baseline.")
-              commands = parser.add_subparsers(dest="command", required=True)
-              command_args = {
-                  "manifest": (make_manifest, ("ipa", "manifest")),
-                  "delta": (make_delta, ("baseline_manifest", "baseline_sha256", "target_ipa", "delta")),
-                  "restore": (restore, ("baseline_ipa", "delta", "output_ipa")),
-                  "verify": (verify, ("ipa", "manifest")),
-              }
-              for name, (_, params) in command_args.items():
-                  subcommand = commands.add_parser(name)
-                  for param in params:
-                      subcommand.add_argument(param, type=str if param.endswith("_sha256") else Path)
-                  if name == "restore":
-                      subcommand.add_argument("--target-manifest-sha256")
-              args = parser.parse_args()
-              action, params = command_args[args.command]
-              values = [getattr(args, param) for param in params]
-              if args.command == "restore":
-                  values.append(args.target_manifest_sha256)
-              try:
-                  action(*values)
-              except (KeyError, OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
-                  parser.exit(1, f"ipa_delta: {error}\n")
-          
-          
-          if __name__ == "__main__":
-              main()
-          YINGXIA_IPA_DELTA_PY
-          printf '%s  %s\n' '62d6436fb6fa6f271b19061bb9d8393d72f698b983cf9fd29152071b70dc5638' "$script" | shasum -a 256 -c -
-          python3 - "$baseline" <<'YINGXIA_IPA_BASELINE_PY'
-          from base64 import b64decode
-          from pathlib import Path
-          import sys
-          from zlib import decompress
-          Path(sys.argv[1]).write_bytes(decompress(b64decode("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")))
-          YINGXIA_IPA_BASELINE_PY
-          printf '%s  %s\n' '6710c45680a252397e1cc3126e3a68f8fff91696cb0b32ffcf272160d9a9256a' "$baseline" | shasum -a 256 -c -
-          delta="$RUNNER_TEMP/Yingxia-Music-Speed-4.delta.zip"
-          python3 "$script" delta "$baseline" '6710c45680a252397e1cc3126e3a68f8fff91696cb0b32ffcf272160d9a9256a' build/qa-ipa/Yingxia-Music-Speed-4-iPhone.ipa "$delta"
-          test "$(stat -f %z "$delta")" -lt "$(stat -f %z build/qa-ipa/Yingxia-Music-Speed-4-iPhone.ipa)"
-          mkdir -p build/qa-delta
-          mv "$delta" build/qa-delta/
-          cp build/qa-ipa/verification.txt build/qa-delta/
+          {
+            revision=$(sed -n 's/^REVISION=//p' Scripts/build-apple-jvm.sh)
+            [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+            source=build/apple-runtime/openjdk-mobile
+            mkdir -p "$source"
+            git -C "$source" init -q
+            git -C "$source" remote add origin https://github.com/openjdk/mobile.git
+            git -C "$source" fetch --no-tags --depth=1 origin "$revision"
+            git -C "$source" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$source" rev-parse HEAD)" = "$revision"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        continue-on-error: true
-        with:
-          name: yingxia-music-speed-v4-transfer
-          path: build/qa-delta/
-          if-no-files-found: ignore
-          compression-level: 0
-          retention-days: 7
+            ios=build/AppleRuntime/iphoneos
+            if [[ "$IOS_CACHE_HIT" == true ]] &&
+                test -s "$ios/lib/libTVAppleRuntime.a" &&
+                test -s "$ios/include/jni.h" &&
+                test -s "$ios/Resources/lib/lib/modules" &&
+                test -s "$ios/Resources/JavaHost/apple-bindings.jar" &&
+                Scripts/check-apple-runtime.sh "$ios"; then
+              echo 'Using the exact V4 native iOS runtime cache.'
+            else
+              rm -rf "$ios"
+              Scripts/package-apple-runtime.sh ios
+              rm -rf build/apple-runtime/openjdk-mobile/build/ios-aarch64-zero-release
+            fi
+            df -h "$PWD"
+            Scripts/package-apple-runtime.sh tvos
+            Scripts/sync-apple-javahost.sh iphoneos appletvos
+            for platform in iphoneos appletvos; do
+              runtime="build/AppleRuntime/$platform"
+              test -s "$runtime/lib/libTVAppleRuntime.a"
+              test -s "$runtime/include/jni.h"
+              test -s "$runtime/Resources/lib/lib/modules"
+              test -s "$runtime/Resources/JavaHost/apple-bindings.jar"
+              Scripts/check-apple-runtime.sh "$runtime"
+              Scripts/check-java-host.sh "$runtime/Resources/JavaHost/host.jar"
+              cmp build/JavaHost/host.jar "$runtime/Resources/JavaHost/host.jar"
+            done
+            rm -rf build/apple-runtime
+            test -x build/JavaHost/jre/bin/java
+            df -h "$PWD"
+          } 2>&1 | tee build/full-verify/apple-runtimes.log
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: yingxia-music-speed-v4-unsigned-ios
-          path: build/qa-ipa/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+      - name: Run the unmodified upstream verification
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git write-tree)" = "$SOURCE_TREE"
+          git diff --exit-code
+          unset TVBOX_APPLE_PLATFORM
+          Scripts/verify.sh 2>&1 | tee build/full-verify/verify.log
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ failure() }}
+      - name: Upload full verification logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-music-speed-v4-ios-build-log
-          path: build/qa-ios-build.log
+          name: yingxia-music-pr-full-verification
+          path: |
+            build/full-verify/
+            build/verify-*.log
           if-no-files-found: ignore
           retention-days: 7
