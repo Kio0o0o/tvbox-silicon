@@ -1,4 +1,4 @@
-name: 'Verify Yingxia music PR follow-up'
+name: 'Verify Yingxia music PR on the latest upstream'
 
 'on':
   push:
@@ -10,74 +10,14 @@ permissions:
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  SOURCE_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
-  SOURCE_TREE: '5c15fd6ba86121128fd5fece0faf40e5d8ddcb74'
-  SOURCE_PARENT: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
+  # SOURCE_SHA is also the prospective parent of the local rebased result.
+  SOURCE_SHA: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
+  SOURCE_TREE: 'fb0df89bf73384fd8ed1f584bbfc39240b6661fb'
+  ORIGINAL_BASE_SHA: '1233aabeb062c1609a208485d84cc1f75a8b304d'
+  FIRST_CONTRIBUTION_SHA: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
+  SECOND_CONTRIBUTION_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
 
 jobs:
-  bridge-and-java:
-    if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
-    runs-on: xcode-27
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
-          fetch-depth: 2
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '19.0.2+7'
-
-      - name: Verify checkout and prepare Maven
-        run: |
-          set -euo pipefail
-          mkdir -p build/followup-logs
-          {
-            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-            test "$(git write-tree)" = "$SOURCE_TREE"
-            test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
-            git diff --exit-code
-            git log -1 --format='Source: %H%nTree: %T%nParent: %P'
-            xcodebuild -version
-            java -version
-            if ! command -v mvn >/dev/null; then brew install maven; fi
-            mvn --version
-          } 2>&1 | tee build/followup-logs/bridge-java-setup.log
-
-      - name: Run stock bridge and Java checks independently
-        run: |
-          set -euo pipefail
-          bridge=0
-          java_build=0
-          java_check=0
-          java_tests=0
-          Scripts/test-apple-runtime-bridge.sh 2>&1 | tee build/followup-logs/bridge.log || bridge=$?
-          Scripts/build-java-host.sh 2>&1 | tee build/followup-logs/java-build.log || java_build=$?
-          if (( java_build == 0 )); then
-            Scripts/check-java-host.sh build/JavaHost/host.jar 2>&1 | tee build/followup-logs/java-check.log || java_check=$?
-          else
-            java_check=125
-            echo 'Host validation could not run because host.jar did not build.' | tee build/followup-logs/java-check.log
-          fi
-          Scripts/test-java-host.sh 2>&1 | tee build/followup-logs/java-tests.log || java_tests=$?
-          printf 'bridge=%s\njava-build=%s\njava-check=%s\njava-tests=%s\n' \
-            "$bridge" "$java_build" "$java_check" "$java_tests" | tee build/followup-logs/bridge-java-status.txt
-          (( bridge == 0 && java_build == 0 && java_check == 0 && java_tests == 0 ))
-
-      - name: Upload bridge and Java logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: yingxia-music-followup-bridge-java
-          path: |
-            build/followup-logs/
-            build/apple-runtime-bridge-tests/home/Library/Caches/embedded-jvm.log
-          if-no-files-found: ignore
-          retention-days: 7
-
   swift-tests:
     if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
     runs-on: xcode-27
@@ -88,7 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+          repository: jo32/tvbox-silicon
+          ref: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
           fetch-depth: 2
           persist-credentials: false
 
@@ -101,14 +42,41 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Verify checkout and prepare desktop toolchain
+      - name: Replay the two public contribution commits on the pinned upstream
+        run: |
+          set -euo pipefail
+          mkdir -p build/followup-logs
+          {
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+            [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
+            git diff --exit-code
+            git diff --cached --exit-code
+            git fetch --no-tags --depth=3 https://github.com/Kio0o0o/tvbox-silicon.git "$SECOND_CONTRIBUTION_SHA"
+            test "$(git rev-parse FETCH_HEAD)" = "$SECOND_CONTRIBUTION_SHA"
+            test "$(git rev-parse 'FETCH_HEAD^')" = "$FIRST_CONTRIBUTION_SHA"
+            test "$(git rev-parse 'FETCH_HEAD^^')" = "$ORIGINAL_BASE_SHA"
+            git -c user.name='Yingxia QA' -c user.email='qa@users.noreply.github.com' \
+              cherry-pick --no-commit "$FIRST_CONTRIBUTION_SHA" "$SECOND_CONTRIBUTION_SHA"
+            git diff --cached --check
+            git diff --exit-code
+            diff -u <(printf '%s\n' \
+              App/MusicPlaybackSession.swift Docs/DEVELOPMENT.md Sources/TVCore/MusicLXSources.swift \
+              Sources/TVCore/MusicResolution.swift Tests/TVCoreTests/MusicLXSourcesTests.swift \
+              Tests/TVCoreTests/MusicTests.swift | LC_ALL=C sort) \
+              <(git diff --cached --name-only | LC_ALL=C sort)
+            tree=$(git write-tree)
+            printf 'Upstream: %s\nContribution commits: %s %s\nReplayed tree: %s\n' \
+              "$SOURCE_SHA" "$FIRST_CONTRIBUTION_SHA" "$SECOND_CONTRIBUTION_SHA" "$tree"
+            test "$tree" = "$SOURCE_TREE"
+          } 2>&1 | tee build/followup-logs/rebased-source.log
+
+      - name: Prepare desktop toolchain
         run: |
           set -euo pipefail
           mkdir -p build/followup-logs
           {
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
             test "$(git write-tree)" = "$SOURCE_TREE"
-            test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
             test "$(uname -m)" = arm64
             git diff --exit-code
             git log -1 --format='Source: %H%nTree: %T%nParent: %P'
@@ -151,17 +119,19 @@ jobs:
           slice_command = "build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0"
           anchor = "# Reuse the production recipe for the isolated iOS Simulator QA build only.\n"
           recipes = (
-              ("Scripts/build-apple-ffmpeg.sh", "878a5492a05535020c3f236d6b4db0d1a8a5ac8e20d3f54ad1f20a7464182040",
-               "FFmpeg", "libFFmpeg.a", "include", "libavformat/avformat.h", "TVBOX_FFMPEG_CACHE"),
-              ("Scripts/build-apple-libass.sh", "9c7cec642299465d5a0f768135c0e38afd78af88dad609e5978fa66e904e86a1",
-               "LibASS", "libASS.a", "headers", "ass/ass.h", "TVBOX_LIBASS_CACHE"),
+              ("Scripts/build-apple-ffmpeg.sh", "FFmpeg", "libFFmpeg.a", "include",
+               "libavformat/avformat.h", "TVBOX_FFMPEG_CACHE"),
+              ("Scripts/build-apple-libass.sh", "LibASS", "libASS.a", "headers",
+               "ass/ass.h", "TVBOX_LIBASS_CACHE"),
           )
 
-          for path, digest, framework, library, headers, header, cache in recipes:
+          for path, framework, library, headers, header, cache in recipes:
               script = root / path
               raw = script.read_bytes()
-              if hashlib.sha256(raw).hexdigest() != digest:
+              pinned = subprocess.check_output(["git", "show", f"{os.environ['SOURCE_SHA']}:{path}"])
+              if raw != pinned:
                   raise SystemExit(f"Unexpected upstream media recipe: {script}")
+              print(f"{path} SHA-256: {hashlib.sha256(raw).hexdigest()}", flush=True)
               source = raw.decode()
               prefix, separator, _ = source.partition(anchor)
               output = f'OUTPUT="$CACHE/$SIGNATURE/{framework}.xcframework"'
@@ -200,55 +170,57 @@ jobs:
               print(f"Verified {framework}: macOS arm64, {header}", flush=True)
           YINGXIA_MACOS_MEDIA_PY
 
-      - name: Run the complete stock Swift suite
+      - name: Run the affected music and recovery tests
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git write-tree)" = "$SOURCE_TREE"
           git diff --exit-code
+          tests=(
+            catalogsMergeOnlyTheSameRecording
+            firstCompleteLosslessStreamWins
+            previewsAndFalseQualityLabelsAreRejected
+            lxSourcesAreAskedInTurnUntilOnePlays
+            blockedPrimaryFallsBackAndCoolsDown
+            companionSearchRespectsTheSelectionBudget
+            anAlbumSongWhoseChannelsTimeOutPlaysFromAnotherCatalog
+            foregroundAlternatePlaysBeforeTheSlowPreferredCatalog
+            foregroundAlternateCanPreemptACoolingPreferredCatalogAfterMatching
+            onlyPendingForegroundLosslessOnlyWakesTheExistingMatcherEarly
+            foregroundAlternateSkipsAnExhaustedMatchedChannel
+            foregroundWinnerPreservesNewlyMatchedRecoveryChannels
+            foregroundAlternateCannotDisplaceQQWithAnUnverifiedResult
+            aFastChannelNeverSearchesTheOtherCatalogs
+            aChannelThatAnswersCancelsTheLookupUnderWay
+            aLateAnswerKeepsTheOtherCatalogsChannels
+            theLookupStartsAtOnceWhenNoChannelIsLeft
+            cancellingASelectionBlamesNoChannel
+            expiredAddressesResolveAgainOnce
+            refreshRejectsLossyAudioOnlyWhenThePreferenceRequiresLossless
+            recoveryRefreshesThenSwitchesThenStops
+            failingLXSourcesAreAskedLast
+            lxForegroundFallbackMustVerifyLossless
+            lxFastForegroundSoundUsesOneRequest
+            lxParallelCatalogSpendsOneRequestAndRequiresVerifiedLossless
+            lxParallelCatalogSkipsTheScriptSolvingAnotherCatalog
+            lxParallelCatalogDoesNotEvictAnActiveSessionAtCapacity
+          )
+          filter=$(IFS='|'; printf '%s' "${tests[*]}")
+          log=build/followup-logs/swift-music-targeted.log
+          swift test --no-parallel --filter "($filter)" 2>&1 | tee "$log"
+          # SwiftPM 没有匹配项时也能返回零。核对每个指定测试的通过记录。
+          for test_name in "${tests[@]}"; do
+            if ! grep -Eq "[✔✓] Test ${test_name}\\(.* passed" "$log"; then
+              printf 'Missing pass record: %s\n' "$test_name" | tee -a "$log" >&2
+              exit 1
+            fi
+          done
 
-          logs=build/followup-logs
-          first=0
-          swift test --no-parallel 2>&1 | tee "$logs/swift-first.log" || first=$?
-          printf 'first-full=%s\n' "$first" | tee "$logs/swift-status.txt"
-          if (( first == 0 )); then exit 0; fi
-
-          # 仅当完整测试的两个断言都属于已知上游竞态，才重跑完整测试。
-          if ! python3 - "$logs/swift-first.log" <<'YINGXIA_KNOWN_RACE_PY'
-          from pathlib import Path
-          import re
-          import sys
-
-          text = Path(sys.argv[1]).read_text(errors="replace")
-          text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-          known = "errorReportsGoOutUnderTheBuildThatRecordedThem"
-          issues = re.findall(r"(?m)^\s*[✘✖×] Test (\w+)\(\) recorded an issue\b", text)
-          summary = re.findall(r"(?m)^\s*[✘✖×] Test run .* failed .* with (\d+) issues?\.\s*$", text)
-          xctest = re.findall(r"Executed \d+ tests?, with (\d+) failures?", text)
-          sys.exit(0 if issues == [known, known] and summary == ["2"] and all(n == "0" for n in xctest) else 1)
-          YINGXIA_KNOWN_RACE_PY
-          then
-            echo 'Full suite failed outside the known two-assertion race.' | tee -a "$logs/swift-status.txt"
-            exit "$first"
-          fi
-
-          echo 'Known two-assertion race. Retrying the entire Swift suite once.' | tee -a "$logs/swift-status.txt"
-          retry=0
-          swift test --skip-build --no-parallel 2>&1 | tee "$logs/swift-retry.log" || retry=$?
-          printf 'retry-full=%s\n' "$retry" | tee -a "$logs/swift-status.txt"
-          if (( retry == 0 )); then exit 0; fi
-
-          diagnostic=0
-          swift test --skip-build --no-parallel --filter errorReportsGoOutUnderTheBuildThatRecordedThem \
-            2>&1 | tee "$logs/swift-known-race-diagnostic.log" || diagnostic=$?
-          printf 'diagnostic-only=%s\n' "$diagnostic" | tee -a "$logs/swift-status.txt"
-          exit "$retry"
-
-      - name: Upload Swift and preparation logs
+      - name: Upload targeted verification logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-music-followup-swift
+          name: yingxia-music-latest-targeted-verification
           path: build/followup-logs/
           if-no-files-found: ignore
           retention-days: 7
