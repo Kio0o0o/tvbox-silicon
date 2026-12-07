@@ -1,5 +1,5 @@
-name: 'Verify Yingxia music PR on the latest upstream'
-run-name: 'QA: music startup and recovery with a deterministic busy fixture'
+name: 'Verify Yingxia music contribution on latest main'
+run-name: 'QA: full macOS, iOS and tvOS verification for music startup'
 
 'on':
   push:
@@ -9,23 +9,25 @@ run-name: 'QA: music startup and recovery with a deterministic busy fixture'
 permissions:
   contents: read
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  # SOURCE_SHA is also the prospective parent of the local rebased result.
-  SOURCE_SHA: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
-  SOURCE_TREE: 'eac520f61bfaf78765a77ff4b2337101594b4948'
-  ORIGINAL_BASE_SHA: '1233aabeb062c1609a208485d84cc1f75a8b304d'
-  FIRST_CONTRIBUTION_SHA: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
-  SECOND_CONTRIBUTION_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
-
 jobs:
-  swift-tests:
+  verify:
     if: ${{ github.repository == 'Kio0o0o/tvbox-silicon' && github.event.repository.fork }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 240
+    concurrency:
+      group: yingxia-full-music-pr-verification
+      cancel-in-progress: false
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       JOBS: '2'
+      VERIFY_SLOTS: '1'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      SOURCE_SHA: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
+      SOURCE_TREE: 'eac520f61bfaf78765a77ff4b2337101594b4948'
+      ORIGINAL_BASE_SHA: '1233aabeb062c1609a208485d84cc1f75a8b304d'
+      FIRST_CONTRIBUTION_SHA: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
+      SECOND_CONTRIBUTION_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
+      CACHE_BASE_SHA: '8fa818ac131f7f998933b0c11b825782ea3429b2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +35,20 @@ jobs:
           ref: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
           fetch-depth: 2
           persist-credentials: false
+
+      - name: Verify the upstream checkout
+        run: |
+          set -euo pipefail
+          mkdir -p build/full-verify
+          {
+            test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+            git diff --exit-code
+            git diff --cached --exit-code
+            git log -1 --format='Source: %H%nTree: %T%nParent: %P%nSubject: %s'
+            printf 'Workflow: %s\n' "$GITHUB_SHA"
+            xcodebuild -version
+            df -h "$PWD"
+          } | tee build/full-verify/source.log
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -43,10 +59,69 @@ jobs:
         with:
           enable-cache: false
 
+      - name: Prepare compiler tools
+        run: |
+          set -euo pipefail
+          {
+            brew install autoconf make
+            missing=()
+            command -v mvn >/dev/null || missing+=(maven)
+            command -v cmake >/dev/null || missing+=(cmake)
+            command -v nasm >/dev/null || missing+=(nasm)
+            command -v pkg-config >/dev/null || missing+=(pkgconf)
+            if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
+            printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+            uv python install --managed-python 3.12
+            dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
+            java -version
+            mvn --version
+          } 2>&1 | tee build/full-verify/tools.log
+
+      - name: Compare native inputs against the V4 cache baseline
+        id: cache-baseline
+        run: |
+          set -euo pipefail
+          {
+            identity=$({ xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; sw_vers -productVersion; } | shasum -a 256 | cut -c1-16)
+            printf 'identity=%s\n' "$identity" >> "$GITHUB_OUTPUT"
+            compatible=false
+            if ! git cat-file -e "$CACHE_BASE_SHA^{commit}" 2>/dev/null &&
+                ! git fetch --no-tags --depth=1 https://github.com/jo32/tvbox-silicon.git "$CACHE_BASE_SHA"; then
+              echo 'The pinned V4 baseline is unavailable. Build a fresh iOS runtime.'
+            elif git diff --quiet "$CACHE_BASE_SHA" "$SOURCE_SHA" -- \
+                Runtime/AppleRuntime Runtime/JavaHost Runtime/sandbox/spider.sb \
+                ':(exclude)Runtime/JavaHost/src/main/java/tvbox/runtime/CloudDriveBridge.java' \
+                ':(glob)Scripts/build-apple-*.sh' Scripts/build-java-host.sh \
+                Scripts/package-apple-runtime.sh Scripts/sync-apple-javahost.sh \
+                Scripts/check-apple-runtime.sh Scripts/check-java-host.sh Scripts/check-weak-imports.sh \
+                Scripts/test-apple-runtime-bridge.sh; then
+              # 只有 CloudDriveBridge.java 的私有 Java 实现有变化。后续从投稿提交重建 JavaHost。
+              # 旧工作树仅供 hashFiles 计算 V4 的原始缓存键。
+              git switch --detach "$CACHE_BASE_SHA"
+              test "$(git rev-parse HEAD)" = "$CACHE_BASE_SHA"
+              compatible=true
+            else
+              echo 'Native or Java binding inputs changed. Build a fresh iOS runtime.'
+            fi
+            printf 'compatible=%s\n' "$compatible" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee build/full-verify/cache-baseline.log
+
+      - name: Restore only the exact V4 iOS runtime cache
+        id: ios-runtime
+        if: steps.cache-baseline.outputs.compatible == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/AppleRuntime/iphoneos
+          key: qa-ios-runtime-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-baseline.outputs.identity }}-temurin19.0.2-7-${{ hashFiles('Scripts/build-java-host.sh', 'Scripts/build-apple-jvm.sh', 'Scripts/build-apple-libffi.sh', 'Scripts/build-apple-native-bindings.sh', 'Scripts/package-apple-runtime.sh', 'Scripts/sync-apple-javahost.sh', 'Runtime/AppleRuntime/**', 'Runtime/JavaHost/pom.xml', 'Runtime/JavaHost/src/**', 'Runtime/sandbox/spider.sb') }}
+
+      - name: Return to the pinned upstream after cache lookup
+        run: git switch --detach "$SOURCE_SHA"
+
       - name: Replay the two public contribution commits on the pinned upstream
         run: |
           set -euo pipefail
-          mkdir -p build/followup-logs
+          mkdir -p build/full-verify
           {
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
             [[ "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
@@ -116,159 +191,96 @@ jobs:
             printf 'Upstream: %s\nContribution commits: %s %s\nReplayed tree: %s\n' \
               "$SOURCE_SHA" "$FIRST_CONTRIBUTION_SHA" "$SECOND_CONTRIBUTION_SHA" "$tree"
             test "$tree" = "$SOURCE_TREE"
-          } 2>&1 | tee build/followup-logs/rebased-source.log
+          } 2>&1 | tee build/full-verify/rebased-source.log
 
-      - name: Prepare desktop toolchain
+      - name: Build all macOS hosts from the patched tree
         run: |
           set -euo pipefail
-          mkdir -p build/followup-logs
           {
             test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
             test "$(git write-tree)" = "$SOURCE_TREE"
-            test "$(uname -m)" = arm64
             git diff --exit-code
-            git log -1 --format='Source: %H%nTree: %T%nParent: %P'
-            xcodebuild -version
-            swift --version
-            brew install autoconf make
-            missing=()
-            command -v mvn >/dev/null || missing+=(maven)
-            command -v cmake >/dev/null || missing+=(cmake)
-            command -v pkg-config >/dev/null || missing+=(pkgconf)
-            if (( ${#missing[@]} )); then brew install "${missing[@]}"; fi
-            printf '%s\n' "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-            uv python install --managed-python 3.12
-            dirname "$(uv python find --managed-python 3.12)" >> "$GITHUB_PATH"
-          } 2>&1 | tee build/followup-logs/swift-setup.log
-
-      - name: Build stock desktop runtime hosts
-        run: |
-          set -euo pipefail
-          {
             Scripts/build-java-host.sh
             Scripts/build-script-host.sh
             Scripts/build-python-host.sh
             test -x build/JavaHost/jre/bin/java
             Scripts/check-java-host.sh build/JavaHost/host.jar
-          } 2>&1 | tee build/followup-logs/desktop-hosts.log
+          } 2>&1 | tee build/full-verify/macos-hosts.log
 
-      - name: Build the pinned macOS ARM64 media slices
+      - name: Build and verify the iOS and tvOS runtimes
+        env:
+          IOS_CACHE_HIT: ${{ steps.ios-runtime.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          python3 - <<'YINGXIA_MACOS_MEDIA_PY' 2>&1 | tee build/followup-logs/macos-media.log
-          # 复用原有 build_slice。只将 macOS ARM64 产物写入本次验证的缓存。
-          import hashlib
-          import os
-          from pathlib import Path
-          import plistlib
-          import subprocess
+          {
+            revision=$(sed -n 's/^REVISION=//p' Scripts/build-apple-jvm.sh)
+            [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+            source=build/apple-runtime/openjdk-mobile
+            mkdir -p "$source"
+            git -C "$source" init -q
+            git -C "$source" remote add origin https://github.com/openjdk/mobile.git
+            git -C "$source" fetch --no-tags --depth=1 origin "$revision"
+            git -C "$source" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$source" rev-parse HEAD)" = "$revision"
 
-          root = Path.cwd()
-          slice_command = "build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0"
-          anchor = "# Reuse the production recipe for the isolated iOS Simulator QA build only.\n"
-          recipes = (
-              ("Scripts/build-apple-ffmpeg.sh", "FFmpeg", "libFFmpeg.a", "include",
-               "libavformat/avformat.h", "TVBOX_FFMPEG_CACHE"),
-              ("Scripts/build-apple-libass.sh", "LibASS", "libASS.a", "headers",
-               "ass/ass.h", "TVBOX_LIBASS_CACHE"),
-          )
+            ios=build/AppleRuntime/iphoneos
+            if [[ "$IOS_CACHE_HIT" == true ]] &&
+                test -s "$ios/lib/libTVAppleRuntime.a" &&
+                test -s "$ios/include/jni.h" &&
+                test -s "$ios/Resources/lib/lib/modules" &&
+                test -s "$ios/Resources/JavaHost/apple-bindings.jar" &&
+                Scripts/check-apple-runtime.sh "$ios"; then
+              echo 'Using the exact V4 native iOS runtime cache.'
+            else
+              rm -rf "$ios"
+              Scripts/package-apple-runtime.sh ios
+              rm -rf build/apple-runtime/openjdk-mobile/build/ios-aarch64-zero-release
+            fi
+            df -h "$PWD"
+            Scripts/package-apple-runtime.sh tvos
+            Scripts/sync-apple-javahost.sh iphoneos appletvos
+            for platform in iphoneos appletvos; do
+              runtime="build/AppleRuntime/$platform"
+              test -s "$runtime/lib/libTVAppleRuntime.a"
+              test -s "$runtime/include/jni.h"
+              test -s "$runtime/Resources/lib/lib/modules"
+              test -s "$runtime/Resources/JavaHost/apple-bindings.jar"
+              Scripts/check-apple-runtime.sh "$runtime"
+              Scripts/check-java-host.sh "$runtime/Resources/JavaHost/host.jar"
+              cmp build/JavaHost/host.jar "$runtime/Resources/JavaHost/host.jar"
+            done
+            rm -rf build/apple-runtime
+            test -x build/JavaHost/jre/bin/java
+            df -h "$PWD"
+          } 2>&1 | tee build/full-verify/apple-runtimes.log
 
-          for path, framework, library, headers, header, cache in recipes:
-              script = root / path
-              raw = script.read_bytes()
-              pinned = subprocess.check_output(["git", "show", f"{os.environ['SOURCE_SHA']}:{path}"])
-              if raw != pinned:
-                  raise SystemExit(f"Unexpected upstream media recipe: {script}")
-              print(f"{path} SHA-256: {hashlib.sha256(raw).hexdigest()}", flush=True)
-              source = raw.decode()
-              prefix, separator, _ = source.partition(anchor)
-              output = f'OUTPUT="$CACHE/$SIGNATURE/{framework}.xcframework"'
-              if not separator or source.splitlines().count(slice_command) != 1 or prefix.count(output) != 1:
-                  raise SystemExit(f"Review the desktop media recipe anchors in {script}")
-              prefix = prefix.replace(output, f'SIGNATURE="$SIGNATURE-qa-macos-arm64"\n{output}', 1)
-              command = prefix + f'''
-          {slice_command}
-          partial="$(mktemp -d "$CACHE/$SIGNATURE.partial.XXXXXX")"
-          xcodebuild -create-xcframework -library "$WORK/install-macos-arm64/{library}" \\
-            -headers "$WORK/install-macos-arm64/{headers}" -output "$partial/{framework}.xcframework"
-          mkdir -p "$(dirname "$OUTPUT")"
-          mv "$partial/{framework}.xcframework" "$OUTPUT"
-          rmdir "$partial"
-          link
-          '''
-              subprocess.run(["/bin/bash", "-n"], input=command, text=True, check=True)
-              env = dict(os.environ, TVBOX_APPLE_PLATFORM="all")
-              env[cache] = str(root / "build" / "followup-media-cache" / framework)
-              subprocess.run(["/bin/bash", "-c", command, str(script)], cwd=root, env=env, check=True)
-              bundle = root / "build" / framework / f"{framework}.xcframework"
-              with (bundle / "Info.plist").open("rb") as file:
-                  slices = plistlib.load(file)["AvailableLibraries"]
-              if len(slices) != 1:
-                  raise SystemExit(f"Expected one slice in {bundle}")
-              item = slices[0]
-              if (item.get("SupportedPlatform") != "macos" or item.get("SupportedPlatformVariant")
-                      or item.get("SupportedArchitectures") != ["arm64"] or item.get("LibraryPath") != library):
-                  raise SystemExit(f"Unexpected desktop slice in {bundle}: {item}")
-              directory = bundle / item["LibraryIdentifier"]
-              if not (directory / item["HeadersPath"] / header).is_file():
-                  raise SystemExit(f"Expected header {header} in {bundle}")
-              result = subprocess.check_output(["xcrun", "lipo", "-archs", str(directory / library)], text=True).split()
-              if result != ["arm64"]:
-                  raise SystemExit(f"Unexpected library architecture in {bundle}: {result}")
-              print(f"Verified {framework}: macOS arm64, {header}", flush=True)
-          YINGXIA_MACOS_MEDIA_PY
-
-      - name: Run the affected music and recovery tests
+      - name: Run the unmodified upstream verification
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git write-tree)" = "$SOURCE_TREE"
           git diff --exit-code
-          tests=(
-            catalogsMergeOnlyTheSameRecording
-            firstCompleteLosslessStreamWins
-            previewsAndFalseQualityLabelsAreRejected
-            lxSourcesAreAskedInTurnUntilOnePlays
-            blockedPrimaryFallsBackAndCoolsDown
-            companionSearchRespectsTheSelectionBudget
-            anAlbumSongWhoseChannelsTimeOutPlaysFromAnotherCatalog
-            foregroundAlternatePlaysBeforeTheSlowPreferredCatalog
-            foregroundAlternateCanPreemptACoolingPreferredCatalogAfterMatching
-            onlyPendingForegroundLosslessOnlyWakesTheExistingMatcherEarly
-            foregroundAlternateSkipsAnExhaustedMatchedChannel
-            foregroundWinnerPreservesNewlyMatchedRecoveryChannels
-            foregroundAlternateCannotDisplaceQQWithAnUnverifiedResult
-            aFastChannelNeverSearchesTheOtherCatalogs
-            aChannelThatAnswersCancelsTheLookupUnderWay
-            aLateAnswerKeepsTheOtherCatalogsChannels
-            theLookupStartsAtOnceWhenNoChannelIsLeft
-            cancellingASelectionBlamesNoChannel
-            expiredAddressesResolveAgainOnce
-            refreshRejectsLossyAudioOnlyWhenThePreferenceRequiresLossless
-            recoveryRefreshesThenSwitchesThenStops
-            failingLXSourcesAreAskedLast
-            lxForegroundFallbackMustVerifyLossless
-            lxFastForegroundSoundUsesOneRequest
-            lxParallelCatalogSpendsOneRequestAndRequiresVerifiedLossless
-            lxParallelCatalogSkipsTheScriptSolvingAnotherCatalog
-            lxParallelCatalogDoesNotEvictAnActiveSessionAtCapacity
-          )
-          filter=$(IFS='|'; printf '%s' "${tests[*]}")
-          log=build/followup-logs/swift-music-targeted.log
-          swift test --no-parallel --filter "($filter)" 2>&1 | tee "$log"
-          # SwiftPM 没有匹配项时也能返回零。核对每个指定测试的通过记录。
-          for test_name in "${tests[@]}"; do
-            if ! grep -Eq "[✔✓] Test ${test_name}\\(.* passed" "$log"; then
-              printf 'Missing pass record: %s\n' "$test_name" | tee -a "$log" >&2
-              exit 1
-            fi
+          unset TVBOX_APPLE_PLATFORM
+          if Scripts/verify.sh 2>&1 | tee build/full-verify/verify.log; then
+            exit 0
+          fi
+          log=build/full-verify/verify.log
+          # 旧基线曾出现错误上报测试竞态。只有复现同一个失败时才重跑完整检查。
+          for platform in macOS iOS tvOS; do
+            grep -F "$platform build passed" "$log"
           done
+          grep -E '^✘ Test run with [0-9]+ tests in [0-9]+ suites failed .* with 2 issues\.$' "$log"
+          failed_test=$(sed -nE 's/^✘ Test ([^ ]+) failed after .*/\1/p' "$log" | sort -u)
+          test "$failed_test" = 'errorReportsGoOutUnderTheBuildThatRecordedThem()'
+          Scripts/verify.sh 2>&1 | tee build/full-verify/verify-retry.log
 
-      - name: Upload targeted verification logs
+      - name: Upload full verification logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yingxia-music-latest-targeted-verification
-          path: build/followup-logs/
+          name: yingxia-music-latest-full-verification
+          path: |
+            build/full-verify/
+            build/verify-*.log
           if-no-files-found: ignore
           retention-days: 7
