@@ -1,4 +1,5 @@
 name: 'Verify Yingxia music PR on the latest upstream'
+run-name: 'QA: music startup and recovery on ef0c2bc'
 
 'on':
   push:
