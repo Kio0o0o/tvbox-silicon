@@ -1,5 +1,5 @@
 name: 'Verify Yingxia music PR on the latest upstream'
-run-name: 'QA: music startup and recovery on ef0c2bc'
+run-name: 'QA: music startup and recovery with a deterministic busy fixture'
 
 'on':
   push:
@@ -13,7 +13,7 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   # SOURCE_SHA is also the prospective parent of the local rebased result.
   SOURCE_SHA: 'ef0c2bc395677b7d5f991c9e61ab8c8712f3ec43'
-  SOURCE_TREE: 'fb0df89bf73384fd8ed1f584bbfc39240b6661fb'
+  SOURCE_TREE: 'eac520f61bfaf78765a77ff4b2337101594b4948'
   ORIGINAL_BASE_SHA: '1233aabeb062c1609a208485d84cc1f75a8b304d'
   FIRST_CONTRIBUTION_SHA: '05e49f7e1f6b0a8bfed6e45a05653a87702cf8e8'
   SECOND_CONTRIBUTION_SHA: 'c18317eb97478073f7889ec7d9431c0af5ad18ee'
@@ -58,6 +58,53 @@ jobs:
             test "$(git rev-parse 'FETCH_HEAD^^')" = "$ORIGINAL_BASE_SHA"
             git -c user.name='Yingxia QA' -c user.email='qa@users.noreply.github.com' \
               cherry-pick --no-commit "$FIRST_CONTRIBUTION_SHA" "$SECOND_CONTRIBUTION_SHA"
+            test "$(git write-tree)" = "fb0df89bf73384fd8ed1f584bbfc39240b6661fb"
+            fixture_patch="$RUNNER_TEMP/lx-busy-fixture.patch"
+            cat > "$fixture_patch" <<'YINGXIA_LX_FIXTURE_PATCH'
+          diff --git a/Tests/TVCoreTests/MusicLXSourcesTests.swift b/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          index 8fd20e9..85d9e73 100644
+          --- a/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          +++ b/Tests/TVCoreTests/MusicLXSourcesTests.swift
+          @@ -237,19 +237,21 @@ func lxParallelCatalogSpendsOneRequestAndRequiresVerifiedLossless(codec: MusicCo
+               let (library, folder, _) = try temporaryLibrary()
+               defer { try? FileManager.default.removeItem(at: folder) }
+               let runtime = LXSourceRuntime(), health = MusicHealth(file: nil)
+          -    let busy = try await library.add(script: foregroundLXScript(name: "busy", wait: 30_000, catalogs: ["tx", "wy"]), origin: nil, runtime: runtime)
+          +    let busy = try await library.add(script: foregroundLXScript(name: "busy", wait: 0, catalogs: ["tx", "wy"]), origin: nil, runtime: runtime)
+               let fallback = try await library.add(script: foregroundLXScript(name: "fallback", wait: 0, catalogs: ["wy"]), origin: nil, runtime: runtime)
+               await runtime.close(fallback.id)
+               let provider = try #require(LXMusicProvider(sources: [busy, fallback], library: library, runtime: runtime, health: health))
+          -    let admitted = AsyncStream<Void>.makeStream()
+          +    let admitted = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+               let primary = Task {
+                   defer { admitted.continuation.finish() }
+                   return try await runtime.musicURL(busy, library: library, key: "tx", quality: "flac", musicInfo: [:]) {
+                       try await health.admit("lx")
+                       admitted.continuation.yield(())
+          +            var events = release.stream.makeAsyncIterator()
+          +            _ = await events.next()
+                   }
+               }
+          -    defer { primary.cancel() }
+          +    defer { release.continuation.finish(); primary.cancel() }
+               var events = admitted.stream.makeAsyncIterator()
+               try #require(await events.next() != nil)
+               let track = MusicTrack(platform: .netease, songID: "n", title: "t", artists: ["a"], duration: 120)
+          @@ -258,8 +260,9 @@ func lxParallelCatalogSpendsOneRequestAndRequiresVerifiedLossless(codec: MusicCo
+               }
+               #expect(checked?.stream.upstream == "lx:fallback")
+               #expect(await health.remaining("lx") == 58)
+          -    primary.cancel()
+          -    _ = try? await primary.value
+          +    release.continuation.finish()
+          +    let primaryURL = try await primary.value
+          +    #expect(primaryURL.path() == "/busy")
+           }
+           
+           @Test func lxParallelCatalogDoesNotEvictAnActiveSessionAtCapacity() async throws {
+          YINGXIA_LX_FIXTURE_PATCH
+            printf '%s  %s\n' '7a7fed4babbadf29c8b5890f6b77d9dd7f8534525222c80928612f6c035a44f3' "$fixture_patch" | shasum -a 256 -c -
+            git apply --index "$fixture_patch"
             git diff --cached --check
             git diff --exit-code
             diff -u <(printf '%s\n' \
