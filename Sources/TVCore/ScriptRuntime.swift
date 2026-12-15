@@ -268,15 +268,22 @@ final class ScriptSession: @unchecked Sendable {
         return session
     }
 
-    func evaluate(_ expression: String, within seconds: Double) async -> [String: JSONValue] {
+    func evaluate(_ expression: String, within seconds: Double, lookup: LXRequestBudget.Lookup? = nil) async -> [String: JSONValue] {
         let stopped: [String: JSONValue] = ["error": .string("The script operation stopped")]
-        return await perform(seconds: seconds, stopped: stopped) { token in
-            self.evaluate(expression, seconds: seconds, token: token) ?? stopped
+        let scope = ScriptRequestScope(lookup: lookup)
+        return await perform(seconds: seconds, stopped: stopped, scope: scope) { token in
+            let result = self.evaluate(expression, seconds: seconds, token: token) ?? stopped
+            // QuickJS stops early when the next poll would fall past the deadline (TVScript.c).
+            if lookup != nil, result["error"]?.string?.contains("interrupted: the script did not finish in time") == true {
+                scope.cancel(expired: true)
+            }
+            return result
         }
     }
 
-    private func perform<T: Sendable>(seconds: Double, stopped: T, _ body: @escaping (ScriptCancellation) -> T) async -> T {
-        let token = ScriptCancellation(), scope = ScriptRequestScope()
+    private func perform<T: Sendable>(seconds: Double, stopped: T, scope: ScriptRequestScope = ScriptRequestScope(),
+                                      _ body: @escaping (ScriptCancellation) -> T) async -> T {
+        let token = ScriptCancellation()
         let id = UUID()
         guard token.pointer != nil, stateLock.withLock({
             guard !closed else { return false }
@@ -290,12 +297,12 @@ final class ScriptSession: @unchecked Sendable {
                 // The time allowed starts when the VM takes the call, not while it waits behind the session's
                 // other calls (as `tv_script_call` counts it).
                 scope.arm(seconds)
-                let expiry = DispatchWorkItem { if token.cancel() { scope.cancel() } }
+                let expiry = DispatchWorkItem { if token.cancel() { scope.cancel(expired: true) } }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0, seconds), execute: expiry)
                 defer { expiry.cancel() }
                 self.bridge.beginRequest(scope)
                 let result = body(token)
-                if scope.deadline.timeIntervalSinceNow <= 0 { token.cancel() }
+                if scope.deadline.timeIntervalSinceNow <= 0, token.cancel() { scope.cancel(expired: true) }
                 let completed = token.finish()
                 if !completed { scope.cancel() }
                 if let script = self.script {
@@ -615,8 +622,13 @@ struct ScriptHostError: Error { let message: String; init(_ message: String) { s
 /// A VM call may synchronously enter HTTP, where the bytecode interrupt cannot run.
 /// Keep that transport cancellable and retain the execution fence through its callback.
 final class ScriptRequestScope: @unchecked Sendable {
+    let lookup: LXRequestBudget.Lookup?
+    init(lookup: LXRequestBudget.Lookup? = nil) { self.lookup = lookup }
+
     private let condition = NSCondition()
     private var stopped = false
+    private var expired = false
+    var deadlineReached: Bool { condition.withLock { expired } }
     private var next = 0
     private var active: [Int: (() -> Void)?] = [:]
     private var end = Date.distantFuture
@@ -641,8 +653,12 @@ final class ScriptRequestScope: @unchecked Sendable {
         if stop { cancel() }
     }
     func finish(_ id: Int) { condition.withLock { active.removeValue(forKey: id); condition.broadcast() } }
-    func cancel() {
-        let cancels = condition.withLock { stopped = true; return active.values.compactMap { $0 } }
+    func cancel(expired: Bool = false) {
+        let cancels = condition.withLock {
+            if !stopped { self.expired = expired }
+            stopped = true
+            return active.values.compactMap { $0 }
+        }
         cancels.forEach { $0() }
     }
     func cancelAndWait() {
@@ -784,18 +800,31 @@ enum ScriptHTTP {
     static func start(_ json: String, scope: ScriptRequestScope? = nil, finish: @escaping @Sendable (String) -> Void) throws -> () -> Void {
         let options = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
         let (prepared, stopsRedirects) = try prepare(options)
+        let id = try scope?.begin()
+        let lookup = scope?.lookup
+        let remaining = scope.map { max(0.05, $0.deadline.timeIntervalSinceNow) } ?? prepared.timeoutInterval
+        let timeout = min(prepared.timeoutInterval, remaining)
+        let probe = timeout > LXRequestBudget.probeSeconds && lookup?.shorten(prepared.url) == true
         let request: URLRequest = {
             var value = prepared
-            if let scope { value.timeoutInterval = min(value.timeoutInterval, max(0.05, scope.deadline.timeIntervalSinceNow)) }
+            value.timeoutInterval = probe ? LXRequestBudget.probeSeconds : timeout
             return value
         }()
-        let id = try scope?.begin()
+        let started = ContinuousClock.now
         let task = (stopsRedirects ? stopping : following).dataTask(with: request) { data, response, error in
             defer { if let id { scope?.finish(id) } }
+            lookup?.observe(request.url, started: started, response: response, error: error,
+                            expired: scope?.deadlineReached == true)
             finish((try? answer((data, response, error), request: request, options: options)) ?? #"{"code":0,"content":"","failed":"Network request failed"}"#)
         }
         if let id { scope?.attach(id, cancel: { task.cancel() }) }
         task.resume()
+        if probe {
+            // URLRequest's idle timeout can restart on data. Bound wall time as well.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + LXRequestBudget.probeSeconds) { [weak task] in
+                task?.cancel()
+            }
+        }
         return { task.cancel() }
     }
 

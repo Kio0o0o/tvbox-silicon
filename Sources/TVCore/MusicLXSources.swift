@@ -288,7 +288,11 @@ public final class LXSourceLibrary: @unchecked Sendable {
 /// The sources' QuickJS runtimes, started on first use and kept for the next song.
 public actor LXSourceRuntime {
     public static let shared = LXSourceRuntime()
-    private var sessions: [String: ScriptSession] = [:]
+    private struct RunningSource {
+        let session: ScriptSession
+        let budget = LXRequestBudget()
+    }
+    private var sessions: [String: RunningSource] = [:]
     private var recent: [String] = []
     private var lookups: [String: Int] = [:]
     private var speculative: Set<String> = []
@@ -345,27 +349,30 @@ public actor LXSourceRuntime {
         try Task.checkCancellation()
         try await admit?()
         try Task.checkCancellation()
-        let session: ScriptSession
-        if let running = sessions[source.id] {
-            session = running
+        let running: RunningSource
+        if let current = sessions[source.id] {
+            running = current
             recent.removeAll { $0 == source.id }; recent.append(source.id)
         } else {
             _ = try await start(source, script: try await library.script(for: source), idleOnly: idleOnly)
             guard let started = sessions[source.id] else { throw MusicProviderError.noResource }
-            session = started
+            running = started
         }
         let input: JSONValue = .object(["source": .string(key), "quality": .string(quality), "musicInfo": .object(musicInfo)])
         let json = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
-        let envelope = await session.evaluate("__lx.musicUrl(\(json))", within: Self.lookupSeconds)
+        let lookup = running.budget.lookup(catalog: key, quality: quality)
+        let envelope = await running.session.evaluate("__lx.musicUrl(\(json))", within: Self.lookupSeconds, lookup: lookup)
         try Task.checkCancellation()
-        if let address = envelope["value"]?["url"]?.string, let url = URL(string: address), url.host() != nil { return url }
+        let url = envelope["value"]?["url"]?.string.flatMap { URL(string: $0) }
+        lookup.finish(resolved: url?.host() != nil)
+        if let url, url.host() != nil { return url }
         // The script's own message can hold its API's address or key, so it is not passed on.
         if envelope["error"]?.string?.contains("interrupted") == true { throw MusicProviderError.timeout }
         throw MusicProviderError.noResource
     }
 
     func close(_ id: String) {
-        sessions.removeValue(forKey: id)?.close()
+        sessions.removeValue(forKey: id)?.session.close()
         recent.removeAll { $0 == id }
     }
 
@@ -374,7 +381,7 @@ public actor LXSourceRuntime {
     }
 
     private func keep(_ session: ScriptSession, for id: String) {
-        sessions[id] = session
+        sessions[id] = RunningSource(session: session)
         recent.append(id)
         while recent.count > Self.maximumSessions { close(recent[0]) }
     }

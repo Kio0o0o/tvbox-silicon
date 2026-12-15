@@ -114,6 +114,104 @@ private func temporaryLibrary() throws -> (LXSourceLibrary, URL, UserDefaults) {
     #expect(library.sources.isEmpty)
 }
 
+private struct LXBudgetFixture {
+    let primary = URL(string: "https://first.example/lookup")!
+    let backup = URL(string: "https://second.example/lookup")!
+    let budget = LXRequestBudget()
+    let start = ContinuousClock.now
+    func lookup(_ catalog: String = "wy", _ quality: String = "flac") -> LXRequestBudget.Lookup {
+        budget.lookup(catalog: catalog, quality: quality)
+    }
+
+    func attempt(_ offset: Int, error: URLError = URLError(.networkConnectionLost), expired: Bool = false,
+                 duration: Duration = .seconds(5), backupStatus: Int? = 200, parallel: Bool = false, resolved: Bool = true) {
+        let call = lookup(), end = start + .seconds(offset)
+        call.observe(primary, started: end - duration, response: nil, error: error, expired: expired, now: end)
+        if let backupStatus {
+            let reply = HTTPURLResponse(url: backup, statusCode: backupStatus, httpVersion: nil, headerFields: nil)
+            call.observe(backup, started: parallel ? end - .seconds(1) : end, response: reply, error: nil,
+                         expired: false, now: end + .milliseconds(50))
+        }
+        call.finish(resolved: resolved, now: end + .milliseconds(100))
+    }
+}
+
+@Test func lxBudgetRequiresRepeatedStallsAndAWorkingFallback() {
+    let f = LXBudgetFixture()
+    f.attempt(5, error: URLError(.cancelled), expired: true, backupStatus: nil, resolved: false)
+    #expect(!f.lookup().shorten(f.primary, now: f.start + .seconds(6)))
+    f.attempt(12, error: URLError(.secureConnectionFailed))
+    let now = f.start + .seconds(13)
+    #expect(f.lookup().shorten(f.primary, now: now))
+    #expect(!f.lookup().shorten(f.backup, now: now))
+    #expect(!f.lookup("tx").shorten(f.primary, now: now))
+    #expect(!f.lookup("wy", "128k").shorten(f.primary, now: now))
+    #expect(!LXBudgetFixture().lookup().shorten(f.primary, now: now))
+    #expect(!f.lookup().shorten(f.primary, now: now + .seconds(30)))
+}
+
+@Test func lxBudgetIgnoresCancellationAndUnrelatedFailures() {
+    let redirect = URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: URL(string: "https://other.example")!])
+    for error in [URLError(.cancelled), URLError(.notConnectedToInternet), URLError(.serverCertificateUntrusted), redirect] {
+        let f = LXBudgetFixture()
+        f.attempt(5, error: error)
+        f.attempt(12)
+        #expect(!f.lookup().shorten(f.primary, now: f.start + .seconds(13)))
+    }
+    let f = LXBudgetFixture()
+    f.attempt(5)
+    f.attempt(12, duration: .milliseconds(80))
+    f.attempt(18)
+    #expect(!f.lookup().shorten(f.primary, now: f.start + .seconds(19)))
+}
+
+@Test func lxBudgetDoesNotInferFallbackFromOtherTraffic() {
+    for (status, parallel, resolved) in [(nil as Int?, false, false), (521, false, true), (200, true, true), (200, false, false)] {
+        let f = LXBudgetFixture()
+        for n in [5, 12] { f.attempt(n, backupStatus: status, parallel: parallel, resolved: resolved) }
+        #expect(!f.lookup().shorten(f.primary, now: f.start + .seconds(13)))
+    }
+}
+
+@Test func lxBudgetRestoresFullTimeAfterRecoveryOrAnUnsuccessfulProbe() {
+    for recovered in [true, false] {
+        let f = LXBudgetFixture()
+        f.attempt(5)
+        f.attempt(12, error: URLError(.timedOut), backupStatus: nil, resolved: false)
+        let call = f.lookup(), now = f.start + .seconds(13)
+        #expect(call.shorten(f.primary, now: now))
+        if recovered {
+            let response = HTTPURLResponse(url: f.primary, statusCode: 200, httpVersion: nil, headerFields: nil)
+            call.observe(f.primary, started: now, response: response, error: nil, expired: false, now: now + .seconds(1))
+        }
+        call.finish(resolved: recovered, now: now + .seconds(2))
+        #expect(!f.lookup().shorten(f.primary, now: now + .seconds(3)))
+    }
+}
+
+@Test func lxBudgetCannotExtendItsOwnWindow() {
+    let f = LXBudgetFixture()
+    f.attempt(5)
+    f.attempt(12)
+    let call = f.lookup(), now = f.start + .seconds(35)
+    #expect(call.shorten(f.primary, now: now))
+    call.observe(f.primary, started: now, response: nil, error: URLError(.timedOut), expired: false, now: now + .seconds(2))
+    call.finish(resolved: true, now: now + .seconds(3))
+    #expect(!f.lookup().shorten(f.primary, now: now + .seconds(8)))
+}
+
+@Test func lxBudgetKeepsCancellationSeparateFromExpiry() throws {
+    let cancelled = ScriptRequestScope()
+    cancelled.cancel()
+    cancelled.cancel(expired: true)
+    #expect(!cancelled.deadlineReached)
+    let expired = ScriptRequestScope()
+    expired.cancel(expired: true)
+    expired.cancelAndWait()
+    #expect(expired.deadlineReached)
+    #expect(throws: CancellationError.self) { _ = try expired.begin() }
+}
+
 @Test func lxSourcesThatDoNotStartAreRefused() async throws {
     let (library, folder, _) = try temporaryLibrary()
     defer { try? FileManager.default.removeItem(at: folder) }
